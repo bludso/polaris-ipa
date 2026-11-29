@@ -1,0 +1,75 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-ipa:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Cache pods
+        uses: actions/cache@v4
+        with:
+          path: mobile/ios/App/Pods
+          key: pods-${{ runner.os }}-${{ hashFiles('mobile/ios/App/Podfile.lock') }}
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+
+      - name: Add iOS platform
+        run: npx cap add ios
+
+      - name: Patch ATS for LAN http hosts
+        run: |
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Polaris connects to your music host on the local network.'" ios/App/App/Info.plist
+
+      - name: Sync
+        run: npx cap sync ios
+
+      - name: Pod install
+        run: cd ios/App && pod install
+
+      - name: Build unsigned archive
+        run: |
+          cd ios/App
+          xcodebuild -workspace App.xcworkspace -scheme App \
+            -configuration Release -sdk iphoneos \
+            -archivePath "$RUNNER_TEMP/PolarisRemote.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO archive
+
+      - name: Package IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -r "$RUNNER_TEMP/PolarisRemote.xcarchive/Products/Applications/Polaris Remote.app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qr PolarisRemote-unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PolarisRemote-unsigned
+          path: ${{ runner.temp }}/PolarisRemote-unsigned.ipa
+
+# Signed builds (TestFlight/App Store, paid team):
+# 1. Add repo secrets APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD,
+#    APPLE_TEAM_ID, plus a provisioning profile.
+# 2. Import the cert into a keychain and pass
+#    CODE_SIGN_STYLE=Manual + DEVELOPMENT_TEAM + PROVISIONING_PROFILE to xcodebuild.
+# 3. Export via xcodebuild -exportArchive -exportOptionsPlist.

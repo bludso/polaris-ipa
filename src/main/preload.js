@@ -1,0 +1,65 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+const listeners = new Map()
+
+contextBridge.exposeInMainWorld('polaris', {
+  win: {
+    min: () => ipcRenderer.invoke('win:min'),
+    max: () => ipcRenderer.invoke('win:max'),
+    close: () => ipcRenderer.invoke('win:close')
+  },
+  app: {
+    info: () => ipcRenderer.invoke('app:info'),
+    openExternal: (url) => ipcRenderer.invoke('shell:open', url)
+  },
+  settings: {
+    get: () => ipcRenderer.invoke('settings:get'),
+    set: (patch) => ipcRenderer.invoke('settings:set', patch)
+  },
+  library: {
+    get: () => ipcRenderer.invoke('library:get'),
+    set: (data) => ipcRenderer.invoke('library:set', data)
+  },
+  search: (query, source, limit) => ipcRenderer.invoke('search', query, source, limit),
+  artistPage: (name) => ipcRenderer.invoke('artist:page', name),
+  resolve: (id, url) => ipcRenderer.invoke('resolve', id, url),
+  lyrics: (title, artist) => ipcRenderer.invoke('lyrics', title, artist),
+  setupYtdlp: () => ipcRenderer.invoke('setup:ytdlp'),
+  rpc: {
+    setEnabled: (on, clientId) => ipcRenderer.invoke('rpc:set', on, clientId),
+    activity: (act) => ipcRenderer.invoke('rpc:activity', act),
+    status: () => ipcRenderer.invoke('rpc:status')
+  },
+  room: {
+    host: (name) => ipcRenderer.invoke('room:host', name),
+    join: (host, port, code, name) => ipcRenderer.invoke('room:join', host, port, code, name),
+    joinUrl: (url, code, name) => ipcRenderer.invoke('room:joinUrl', url, code, name),
+    leave: () => ipcRenderer.invoke('room:leave'),
+    action: (action) => ipcRenderer.invoke('room:action', action),
+    state: (state) => ipcRenderer.invoke('room:state', state)
+  },
+  tunnel: {
+    start: () => ipcRenderer.invoke('tunnel:start'),
+    stop: () => ipcRenderer.invoke('tunnel:stop'),
+    status: () => ipcRenderer.invoke('tunnel:status')
+  },
+  streamCache: (id, url) => ipcRenderer.invoke('stream:cache', id, url),
+  mini: {
+    command: (cmd) => ipcRenderer.invoke('mini:command', cmd),
+    state: (state) => ipcRenderer.invoke('mini:state:set', state),
+    getState: () => ipcRenderer.invoke('mini:state:get'),
+    toggle: () => ipcRenderer.invoke('mini:toggle'),
+    close: () => ipcRenderer.invoke('mini:close')
+  },
+  onEvent: (name, cb) => {
+    if (!listeners.has(name)) {
+      listeners.set(name, new Set())
+      ipcRenderer.on('app:event', (e, msg) => {
+        if (msg.event === name) listeners.get(name)?.forEach((f) => f(msg.payload))
+      })
+    }
+    listeners.get(name).add(cb)
+    return () => listeners.get(name)?.delete(cb)
+  },
+  offEvent: (name, cb) => listeners.get(name)?.delete(cb)
+})

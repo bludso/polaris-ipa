@@ -1,0 +1,47 @@
+{
+  "name": "polaris",
+  "version": "0.5.2",
+  "description": "Polaris — dark theme music player with multi-source search and LAN listening rooms",
+  "author": "bludso",
+  "main": "src/main/index.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:127.0.0.1:5173 && electron .\"",
+    "build": "vite build",
+    "dist": "vite build && electron-builder --win"
+  },
+  "dependencies": {
+    "discord-rpc": "^4.0.1",
+    "express": "^4.21.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^26.18.0",
+    "vite": "^6.0.0",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.polaris.music",
+    "productName": "Polaris",
+    "directories": {
+      "output": "C:/Users/anton/polaris-dist",
+      "buildResources": "build"
+    },
+    "files": ["dist/**", "src/main/**", "package.json", "node_modules/**"],
+    "extraResources": [{ "from": "bin", "to": "bin" }],
+    "win": {
+      "target": ["nsis", "portable"],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  }
+}
