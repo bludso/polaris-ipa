@@ -1,4 +1,4 @@
-﻿name: Build iOS IPA
+name: Build iOS IPA
 
 on:
   workflow_dispatch:
@@ -29,7 +29,9 @@ jobs:
         run: npm install
 
       - name: Build web assets
-        run: npm run build
+        run: |
+          chmod -R +x node_modules/.bin
+          npm run build
 
       - name: Add iOS platform if missing
         run: |
