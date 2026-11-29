@@ -26,25 +26,33 @@ jobs:
           key: pods-${{ runner.os }}-${{ hashFiles('mobile/ios/App/Podfile.lock') }}
 
       - name: Install deps
-        run: npm ci
+        run: npm install
 
       - name: Build web assets
         run: npm run build
 
-      - name: Add iOS platform
-        run: npx cap add ios
+      - name: Add iOS platform if missing
+        run: |
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
 
       - name: Patch ATS for LAN http hosts
         run: |
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" ios/App/App/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" ios/App/App/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Polaris connects to your music host on the local network.'" ios/App/App/Info.plist
+          PLIST="ios/App/App/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :NSLocalNetworkUsageDescription" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Polaris connects to your music host on the local network." "$PLIST"
 
       - name: Sync
         run: npx cap sync ios
 
       - name: Pod install
-        run: cd ios/App && pod install
+        run: |
+          cd ios/App
+          pod install
 
       - name: Build unsigned archive
         run: |
@@ -56,8 +64,9 @@ jobs:
 
       - name: Package IPA
         run: |
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/PolarisRemote-unsigned.ipa"
           mkdir -p "$RUNNER_TEMP/Payload"
-          cp -r "$RUNNER_TEMP/PolarisRemote.xcarchive/Products/Applications/Polaris Remote.app" "$RUNNER_TEMP/Payload/"
+          cp -R "$RUNNER_TEMP/PolarisRemote.xcarchive/Products/Applications/"*.app "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
           zip -qr PolarisRemote-unsigned.ipa Payload
 
@@ -66,10 +75,3 @@ jobs:
         with:
           name: PolarisRemote-unsigned
           path: ${{ runner.temp }}/PolarisRemote-unsigned.ipa
-
-# Signed builds (TestFlight/App Store, paid team):
-# 1. Add repo secrets APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD,
-#    APPLE_TEAM_ID, plus a provisioning profile.
-# 2. Import the cert into a keychain and pass
-#    CODE_SIGN_STYLE=Manual + DEVELOPMENT_TEAM + PROVISIONING_PROFILE to xcodebuild.
-# 3. Export via xcodebuild -exportArchive -exportOptionsPlist.
