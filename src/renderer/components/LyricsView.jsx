@@ -20,7 +20,7 @@ export default function LyricsView({ overlay }) {
 
   useEffect(() => {
     if (!current) { setLines([]); setPlain(''); setSource(''); return }
-    window.polaris.lyrics(current.title, current.artist).then((r) => {
+    window.polaris.lyrics(current.title, current.artist, current.album, current.seconds).then((r) => {
       setLines(r?.lines || [])
       setPlain(r?.plain || '')
       setSource(r?.source || '')

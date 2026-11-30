@@ -29,7 +29,7 @@ body {
 }
 
 /* ---------- animated cover gradient ---------- */
-.bg-gradient { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg); }
+.bg-gradient { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; isolation: isolate; background: var(--bg); }
 .bg-gradient::after {
   content: ''; position: absolute; inset: 0;
   background: linear-gradient(180deg, rgba(14,14,18,.55), rgba(14,14,18,.78));
@@ -77,6 +77,22 @@ img { object-fit: cover; }
 
 .app { display: flex; flex-direction: column; height: 100%; }
 
+/* ---------- iOS adaptation (body.ios set by the iphone shim) ---------- */
+body.ios { overscroll-behavior: none; }
+body.ios .titlebar { display: none; }
+body.ios .app { height: 100%; }
+body.ios .content { padding-top: calc(env(safe-area-inset-top, 0px) + 14px); }
+body.ios .playerbar {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  height: calc(var(--bar-h) + env(safe-area-inset-bottom, 0px));
+}
+body.ios .overlay { inset: 0 0 calc(var(--bar-h) + env(safe-area-inset-bottom, 0px)) 0; }
+body.ios .toast { bottom: calc(var(--bar-h) + env(safe-area-inset-bottom, 0px) + 14px); }
+body.ios .card-play { opacity: 1; transform: none; }
+body.ios .lyrics-panel { max-height: calc(100vh - env(safe-area-inset-bottom, 0px)); }
+body.ios .vol-hud { bottom: calc(var(--bar-h) + 10px); }
+body.ios input, body.ios textarea { font-size: 16px; } /* stop iOS zoom-on-focus */
+
 /* ---------- titlebar ---------- */
 .titlebar {
   height: var(--title-h);
@@ -100,7 +116,7 @@ img { object-fit: cover; }
 
 /* ---------- body layout ---------- */
 .body { flex: 1; display: flex; min-height: 0; }
-.content { flex: 1; overflow-y: auto; padding: 18px 24px calc(var(--bar-h) + 12px); animation: viewin .24s ease; }
+.content { flex: 1; overflow-y: auto; padding: 18px 24px calc(var(--bar-h) + 12px); animation: viewin .24s ease; position: relative; z-index: 2; isolation: isolate; }
 @keyframes viewin { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* ---------- sidebar ---------- */
@@ -149,6 +165,19 @@ body.sidebar-hidden .sidebar { width: 0; padding: 12px 0; border-right: none; ov
 }
 .card:hover .card-art { transform: translateY(-3px); box-shadow: 0 8px 22px rgba(0,0,0,.5); }
 .card-art img { width: 100%; height: 100%; }
+.card-play {
+  position: absolute; right: 8px; bottom: 8px; z-index: 3;
+  width: 38px; height: 38px; border-radius: 50%;
+  background: var(--accent); color: #fff;
+  display: grid; place-items: center;
+  opacity: 0; transform: translateY(6px);
+  transition: opacity .15s, transform .15s;
+  box-shadow: 0 4px 14px rgba(0,0,0,.45);
+  cursor: pointer;
+}
+.card:hover .card-play { opacity: 1; transform: none; }
+.card-play:hover { background: #628eff; }
+.card-play svg { margin-left: 2px; }
 .card-title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-sub { color: var(--fg2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 
@@ -250,8 +279,8 @@ body.sidebar-hidden .sidebar { width: 0; padding: 12px 0; border-right: none; ov
 }
 .vol-hud {
   position: absolute; bottom: 42px; left: 50%; transform: translateX(-50%);
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  z-index: 50; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  z-index: 80; pointer-events: none; /* above lyrics overlay (z-60) so the slider floats over it */
   animation: hudin .16s ease;
 }
 @keyframes hudin {
@@ -260,32 +289,45 @@ body.sidebar-hidden .sidebar { width: 0; padding: 12px 0; border-right: none; ov
 }
 .vol-card {
   pointer-events: auto;
-  width: 76px; padding: 16px 14px 14px;
-  background: rgba(95, 95, 95, .82);
-  border: 1px solid rgba(255,255,255,.08);
-  border-radius: 22px;
-  backdrop-filter: blur(12px);
-  box-shadow: 0 10px 30px rgba(0,0,0,.55);
-  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  width: 52px; padding: 12px 10px;
+  background: rgba(18, 18, 24, .78);
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: 16px;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 34px rgba(0,0,0,.6), 0 0 0 1px rgba(79,124,255,.06);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
   color: #fff;
+  transition: border-color .15s, box-shadow .15s;
 }
-.vol-pct { font-weight: 700; font-size: 17px; font-variant-numeric: tabular-nums; }
+.vol-card:hover { border-color: rgba(79,124,255,.45); box-shadow: 0 12px 34px rgba(0,0,0,.6), 0 0 18px rgba(79,124,255,.18); }
+.vol-card > svg { color: var(--fg2); }
+.vol-pct { font-weight: 700; font-size: 13px; color: #fff; font-variant-numeric: tabular-nums; letter-spacing: .2px; }
 .vol-slider {
-  width: 6px; height: 92px; background: rgba(255,255,255,.22);
-  border-radius: 3px; cursor: pointer; overflow: hidden;
+  position: relative;
+  width: 4px; height: 96px; background: rgba(255,255,255,.12);
+  border-radius: 2px; cursor: pointer;
   display: flex; align-items: flex-end;
   touch-action: none;
 }
-.vol-slider:hover { background: rgba(255,255,255,.3); }
+.vol-slider:hover { background: rgba(255,255,255,.18); }
 .vol-fill {
-  width: 100%; background: linear-gradient(180deg, #ffffff, #c9c9d4);
-  border-radius: 3px;
+  position: relative;
+  width: 100%; background: linear-gradient(180deg, #7c9fff, #4f7cff);
+  border-radius: 2px;
+  box-shadow: 0 0 10px rgba(79,124,255,.55);
   transition: height .08s linear;
 }
+.vol-fill::after {
+  content: ''; position: absolute; top: -2px; left: 50%; transform: translateX(-50%);
+  width: 10px; height: 10px; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 8px rgba(79,124,255,.8);
+  opacity: 0; transition: opacity .12s;
+}
+.vol-slider:hover .vol-fill::after, .vol-slider:active .vol-fill::after { opacity: 1; }
 .vol-mute {
   pointer-events: auto;
-  width: 34px; height: 34px; border-radius: 50%;
-  background: #2a2a30; color: #cfcfd6;
+  width: 30px; height: 30px; border-radius: 50%;
+  background: rgba(255,255,255,.07); color: #cfcfd6;
   display: grid; place-items: center;
   box-shadow: 0 4px 14px rgba(0,0,0,.45);
 }

@@ -150,7 +150,13 @@ export default function Home() {
             <div className="dim">pulling the shelf… (needs yt-dlp, install: winget install yt-dlp)</div>
           ) : albums.map((t) => (
             <div className="card album-card" key={t.id} onClick={() => playAlbum(t)}>
-              <div className="card-art"><Art track={t} /></div>
+              <div className="card-art">
+                <Art track={t} />
+                <button className="card-play" title="Play album"
+                  onClick={(e) => { e.stopPropagation(); playAlbum(t) }}>
+                  <I.Play size={16} />
+                </button>
+              </div>
               <div className="card-title">{t.title.length > 22 ? t.title.slice(0, 22) + '…' : t.title}</div>
               <div className="card-sub">{t.artist}</div>
             </div>

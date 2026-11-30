@@ -4,6 +4,7 @@ import * as I from './icons'
 
 export default function Rooms() {
   const { room, hostRoom, joinRoom, joinByUrl, leaveRoom, current, playing, notify, broadcast, queue, setQueue } = useApp()
+  const [canHost, setCanHost] = useState(true)
   const [tab, setTab] = useState('host')
   const [name, setName] = useState('')
   const [hostIp, setHostIp] = useState('')
@@ -12,6 +13,8 @@ export default function Rooms() {
   const [tunnel, setTunnel] = useState(null)
 
   useEffect(() => {
+    const caps = window.polaris.caps?.()
+    if (caps?.canHost === false) { setCanHost(false); setTab('join') }
     window.polaris.settings.get().then((s) => setName(s?.profile?.name || 'bludso')).catch(() => {})
     window.polaris.tunnel.status().then(setTunnel).catch(() => {})
     const off = window.polaris.onEvent('tunnel:update', setTunnel)
@@ -106,11 +109,11 @@ export default function Rooms() {
       <p className="dim">Spotify Jam-style group sessions. Host, get a link, send it — friends join over the internet, everyone in sync, anyone can add to the queue. No account, no server bill.</p>
 
       <div className="pills">
-        <button className={`pill ${tab === 'host' ? 'active' : ''}`} onClick={() => setTab('host')}>Host a room</button>
+        {canHost && <button className={`pill ${tab === 'host' ? 'active' : ''}`} onClick={() => setTab('host')}>Host a room</button>}
         <button className={`pill ${tab === 'join' ? 'active' : ''}`} onClick={() => setTab('join')}>Join a room</button>
       </div>
 
-      {tab === 'host' && (
+      {tab === 'host' && canHost && (
         <div className="room-form">
           <label>Display name</label>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="bludso" />

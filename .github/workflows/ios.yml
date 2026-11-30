@@ -1,79 +1,70 @@
-name: Build iOS IPA
+﻿name: iOS Build
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 jobs:
-  build-ipa:
+  ios:
     runs-on: macos-15
-    defaults:
-      run:
-        working-directory: mobile
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Cache pods
-        uses: actions/cache@v4
-        with:
-          path: mobile/ios/App/Pods
-          key: pods-${{ runner.os }}-${{ hashFiles('mobile/ios/App/Podfile.lock') }}
-
-      - name: Install deps
-        run: npm install
-
-      - name: Build web assets
+      - name: Build web bundle
+        working-directory: iphone
         run: |
+          npm install
           chmod -R +x node_modules/.bin
           npm run build
 
       - name: Add iOS platform if missing
+        working-directory: iphone
         run: |
           if [ ! -d "ios" ]; then
             npx cap add ios
           fi
 
-      - name: Patch ATS for LAN http hosts
-        run: |
-          PLIST="ios/App/App/Info.plist"
-          /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Delete :NSLocalNetworkUsageDescription" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Polaris connects to your music host on the local network." "$PLIST"
-
-      - name: Sync
+      - name: Sync web assets into the app
+        working-directory: iphone
         run: npx cap sync ios
 
-      - name: Pod install
+      - name: Build simulator .app
+        working-directory: iphone/ios/App
         run: |
-          cd ios/App
-          pod install
+          xcodebuild -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
 
-      - name: Build unsigned archive
+      - name: Build unsigned device archive
+        working-directory: iphone/ios/App
         run: |
-          cd ios/App
-          xcodebuild -workspace App.xcworkspace -scheme App \
-            -configuration Release -sdk iphoneos \
-            -archivePath "$RUNNER_TEMP/PolarisRemote.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO archive
+          xcodebuild -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/Polaris.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
 
-      - name: Package IPA
+      - name: Package unsigned IPA
         run: |
-          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/PolarisRemote-unsigned.ipa"
-          mkdir -p "$RUNNER_TEMP/Payload"
-          cp -R "$RUNNER_TEMP/PolarisRemote.xcarchive/Products/Applications/"*.app "$RUNNER_TEMP/Payload/"
-          cd "$RUNNER_TEMP"
-          zip -qr PolarisRemote-unsigned.ipa Payload
+          rm -rf iphone/ios/App/build/Payload iphone/ios/App/build/Polaris-unsigned.ipa
+          mkdir -p iphone/ios/App/build/Payload
+          cp -R iphone/ios/App/build/Polaris.xcarchive/Products/Applications/*.app iphone/ios/App/build/Payload/
+          cd iphone/ios/App/build && zip -qr Polaris-unsigned.ipa Payload
 
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: PolarisRemote-unsigned
-          path: ${{ runner.temp }}/PolarisRemote-unsigned.ipa
+          name: polaris-ios
+          path: |
+            iphone/ios/App/build/Build/Products/Release-iphonesimulator/*.app
+            iphone/ios/App/build/Polaris-unsigned.ipa

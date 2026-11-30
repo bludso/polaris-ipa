@@ -1,0 +1,15 @@
+{
+  "appId": "com.polaris.ios",
+  "appName": "Polaris",
+  "webDir": "dist",
+  "ios": {
+    "scheme": "polaris",
+    "contentInset": "always",
+    "limitsNavigationsToAppBoundDomains": true,
+    "preferredContentMode": "mobile"
+  },
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "polaris"
+  }
+}

@@ -23,7 +23,7 @@ contextBridge.exposeInMainWorld('polaris', {
   search: (query, source, limit) => ipcRenderer.invoke('search', query, source, limit),
   artistPage: (name) => ipcRenderer.invoke('artist:page', name),
   resolve: (id, url) => ipcRenderer.invoke('resolve', id, url),
-  lyrics: (title, artist) => ipcRenderer.invoke('lyrics', title, artist),
+  lyrics: (title, artist, album, duration) => ipcRenderer.invoke('lyrics', title, artist, album, duration),
   setupYtdlp: () => ipcRenderer.invoke('setup:ytdlp'),
   rpc: {
     setEnabled: (on, clientId) => ipcRenderer.invoke('rpc:set', on, clientId),

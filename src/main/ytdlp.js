@@ -82,7 +82,8 @@ function parseLines(out) {
 
 const COMMON_ARGS = [
   '--no-warnings', '--no-playlist', '--no-check-certificate',
-  '--extractor-args', 'youtube:player_client=web_safari,default;-1', // web_safari avoids most throttle triggers
+  // web_safari and tv both dodge most throttle triggers; default is the last resort
+  '--extractor-args', 'youtube:player_client=web_safari,tv,default;-1',
   '--socket-timeout', '10', '--retries', '2'
 ]
 
@@ -100,6 +101,7 @@ function normalize(e, source) {
     id,
     title: e.title || 'Unknown',
     artist: (e.artist || e.channel || e.uploader || 'Unknown').replace(/\s*-\s*Topic$/i, ''),
+    album: e.album || '',
     thumb: e.thumbnail || e.thumbnails?.[0]?.url || '',
     duration: fmtDuration(e.duration),
     seconds: e.duration || 0,
@@ -139,20 +141,33 @@ async function search(query, source = 'all', limit = 12) {
   return dedup.slice(0, n)
 }
 
+// resolved streams, main-side cache — replays within a session skip the yt-dlp spawn entirely
+const resolveCache = new Map()
+const RESOLVE_TTL = 3 * 60 * 60 * 1000
+
 async function resolve(id, url) {
   await ensureBinary().catch(() => {})
   const target = url || (id ? `https://www.youtube.com/watch?v=${id}` : null)
   if (!target) throw new Error('nothing to resolve')
+
+  const key = id || target
+  const cached = resolveCache.get(key)
+  if (cached && Date.now() - cached.at < RESOLVE_TTL) return cached.value
+  if (cached) resolveCache.delete(key)
+
   const out = await run([
     ...COMMON_ARGS, '-j', '--no-playlist',
     '-f', 'bestaudio/best',
     target
-  ], 30000)
+  ], 45000)
   const e = JSON.parse(out.trim().split('\n').pop())
   const meta = normalize(e, target.includes('soundcloud') ? 'soundcloud' : 'youtube')
   const direct = e.url || (e.formats?.find((f) => f.url)?.url)
   if (!direct) throw new Error('no audio url resolved')
-  return { track: meta, url: direct }
+  const value = { track: meta, url: direct }
+  resolveCache.set(key, { at: Date.now(), value })
+  if (resolveCache.size > 200) resolveCache.delete(resolveCache.keys().next().value)
+  return value
 }
 
 // raw search for trending/albums on home

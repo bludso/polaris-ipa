@@ -143,9 +143,9 @@ ipcMain.handle('library:set', (e, data) => library.set(data))
 ipcMain.handle('search', (e, query, source, limit) => ytdlp.search(query, source, limit))
 ipcMain.handle('artist:page', (e, name) => ytdlp.artistPage(name))
 ipcMain.handle('resolve', (e, id, url) => ytdlp.resolve(id, url))
-ipcMain.handle('lyrics', (e, title, artist) => {
+ipcMain.handle('lyrics', (e, title, artist, album, duration) => {
   const s = settings.get() || {}
-  return lyrics.get(title, artist, s.integrations?.geniusToken)
+  return lyrics.get(title, artist, album, duration, s.integrations?.geniusToken)
 })
 ipcMain.handle('setup:ytdlp', () => ytdlp.ensureBinary())
 

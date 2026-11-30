@@ -13,12 +13,12 @@ export let audio = a // live ESM binding — swapped on instant track change
 let standbyId = null
 let loadSeq = 0
 
-const tick = { position: 0, duration: 0 }
+let tick = { position: 0, duration: 0 }
 const subs = new Set()
 
 const emit = () => {
-  tick.position = audio.currentTime
-  tick.duration = audio.duration || 0
+  // fresh object every tick — useSyncExternalStore only re-renders on reference change
+  tick = { position: audio.currentTime, duration: audio.duration || 0 }
   for (const f of subs) f()
 }
 for (const el of [a, b]) {

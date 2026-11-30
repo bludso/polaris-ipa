@@ -9,7 +9,7 @@ const SOURCES = [
 ]
 
 export default function SearchOverlay() {
-  const { setSearchOpen, playFromSearch, addToQueue, library, notify, openArtist } = useApp()
+  const { setSearchOpen, playFromSearch, preheat, addToQueue, library, notify, openArtist } = useApp()
   const [q, setQ] = useState('')
   const [source, setSource] = useState('all')
   const [results, setResults] = useState([])
@@ -109,6 +109,7 @@ export default function SearchOverlay() {
           <div className="result-list">
             {results.map((t, i) => (
               <div className="result-row" key={t.id + i}
+                onMouseEnter={() => preheat(t)}
                 onDoubleClick={() => doubleClick(t)}>
                 <img className="r-thumb" src={t.thumb || ''} alt="" onClick={() => playFromSearch(t, results)} onError={(e) => { e.target.style.visibility = 'hidden' }} />
                 <div className="r-meta" onClick={() => playFromSearch(t, results)}>

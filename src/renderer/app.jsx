@@ -286,6 +286,9 @@ function App() {
     await playTrack(track)
   }, [playTrack])
 
+  // warm the stream URL on hover so the click that follows resolves instantly
+  const preheat = useCallback((t) => { if (t?.id) resolveCached(t).catch(() => {}) }, [])
+
   const removeFromQueue = useCallback((i) => {
     setQueue((q) => q.filter((_, j) => j !== i))
   }, [])
@@ -490,7 +493,7 @@ function App() {
     liked, playlists, history, settings, room, toast,
     notify,
     playTrack, playQueueAt, playNext, playPrev, togglePlay, seek, changeVolume,
-    toggleLike, addToQueue, playFromSearch, removeFromQueue, clearQueue,
+    toggleLike, addToQueue, playFromSearch, preheat, removeFromQueue, clearQueue,
     createPlaylist, addToPlaylist, removeFromPlaylist, deletePlaylist,
     setShuffle, setRepeat,
     hostRoom, joinRoom, joinByUrl, leaveRoom,

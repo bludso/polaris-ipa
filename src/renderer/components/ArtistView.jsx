@@ -3,7 +3,7 @@ import { useApp, fmtTime } from '../app'
 import * as I from './icons'
 
 export default function ArtistView({ artist }) {
-  const { setView, playFromSearch, addToQueue, notify } = useApp()
+  const { setView, playFromSearch, addToQueue, preheat, notify } = useApp()
   const [page, setPage] = useState(null)
   const [loading, setLoading] = useState(true)
 
@@ -65,6 +65,10 @@ export default function ArtistView({ artist }) {
               <div className="card" key={a.id || a.title} onClick={() => playAlbum(a)}>
                 <div className="card-art pl-art">
                   {a.thumb ? <img src={a.thumb} alt="" onError={(e) => { e.target.style.display = 'none' }} /> : <I.Library size={30} />}
+                  <button className="card-play" title="Play album"
+                    onClick={(e) => { e.stopPropagation(); playAlbum(a) }}>
+                    <I.Play size={16} />
+                  </button>
                 </div>
                 <div className="card-title">{a.title}</div>
                 <div className="card-sub">Album</div>
@@ -84,7 +88,7 @@ export default function ArtistView({ artist }) {
           </div>
           <div className="track-list">
             {singles.map((t) => (
-              <div className="track-row" key={t.id} onDoubleClick={() => playFromSearch(t, singles)}>
+              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, singles)}>
                 <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
                 <div className="r-meta">
                   <div className="r-title">{t.title} {t.explicit ? <span className="explicit">E</span> : null}</div>

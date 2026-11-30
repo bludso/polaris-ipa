@@ -1,11 +1,12 @@
 // synced lyrics via LRCLIB, plain-text fallbacks via lyrics.ovh and Genius
 const cache = new Map()
 
-async function get(title, artist, geniusToken) {
+async function get(title, artist, album, duration, geniusToken) {
   const clean = (s) => (s || '').replace(/\s*\(feat[^)]*\)/i, '').replace(/\s*\[[^\]]*\]/g, '').trim()
   const t = clean(title)
   const a = clean(artist)
-  const key = (t + '|' + a).toLowerCase()
+  const al = clean(album || '')
+  const key = (t + '|' + a + '|' + al + '|' + (duration || '')).toLowerCase()
   if (cache.has(key)) return cache.get(key)
 
   const tryJson = async (u) => {
@@ -17,20 +18,47 @@ async function get(title, artist, geniusToken) {
     return r.json()
   }
 
+  const pick = (cand, hits) => {
+    if (!hits?.length) return cand
+    // prefer a synced hit within ±5s of the known duration, else first synced hit
+    const synced = hits.filter((d) => d.syncedLyrics)
+    if (duration) {
+      const near = synced.find((d) => Math.abs((d.duration || 0) - duration) <= 5)
+      if (near) return near
+    }
+    return synced[0] || hits[0]
+  }
+
   let data = null
-  if (t && a) data = await tryJson(`https://lrclib.net/api/search?track_name=${encodeURIComponent(t)}&artist_name=${encodeURIComponent(a)}`).catch(() => null)
-  if ((!data || !data.length) && t) data = await tryJson(`https://lrclib.net/api/search?track_name=${encodeURIComponent(t)}`).catch(() => null)
+  let hit = null
+  if (t && a) {
+    data = await tryJson(`https://lrclib.net/api/search?track_name=${encodeURIComponent(t)}&artist_name=${encodeURIComponent(a)}${al ? '&album_name=' + encodeURIComponent(al) : ''}`).catch(() => null)
+    hit = pick(null, data)
+  }
+  if ((!hit) && t) {
+    data = await tryJson(`https://lrclib.net/api/search?track_name=${encodeURIComponent(t)}`).catch(() => null)
+    hit = pick(null, data)
+  }
+  // search hits sometimes omit syncedLyrics even when the canonical record has it — ask the get endpoint directly
+  if (t && a && !(hit?.syncedLyrics)) {
+    const q = new URLSearchParams()
+    q.set('track_name', t); q.set('artist_name', a)
+    if (al) q.set('album_name', al)
+    if (duration) q.set('duration', String(Math.round(duration)))
+    const exact = await tryJson(`https://lrclib.net/api/get?${q.toString()}`).catch(() => null)
+    if (exact?.syncedLyrics) hit = exact
+  }
 
   let result = null
-  if (data && data.length) {
-    const synced = data.find((d) => d.syncedLyrics) || data[0]
-    const lines = parseLrc(synced.syncedLyrics || synced.plainLyrics || '')
-    const plain = synced.plainLyrics || lines.map((l) => l.text).join('\n')
+  if (hit) {
+    const synced = hit.syncedLyrics
+    const lines = parseLrc(synced || hit.plainLyrics || '')
+    const plain = hit.plainLyrics || lines.map((l) => l.text).join('\n')
     if (plain) {
       result = {
         lines,
         plain,
-        source: synced.syncedLyrics ? 'lrclib' : 'lrclib-plain'
+        source: synced ? 'lrclib' : 'lrclib-plain'
       }
     }
   }
@@ -131,7 +159,7 @@ function parseLrc(lrc) {
   for (const raw of (lrc || '').split('\n')) {
     const m = raw.match(/\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]\s*(.*)/)
     if (!m) continue
-    const time = Number(m[1]) * 60 + Number(m[2]) + Number(m[3] || 0) / (m[3] && m[3].length === 3 ? 1000 : 1)
+    const time = Number(m[1]) * 60 + Number(m[2]) + Number(m[3] || 0) / (m[3] && m[3].length === 3 ? 1000 : 100)
     const text = m[4].trim()
     if (text) out.push({ time, text })
   }

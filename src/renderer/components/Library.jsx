@@ -5,7 +5,7 @@ import * as I from './icons'
 const FILTERS = ['All', 'Playlists', 'Albums', 'Artists']
 
 export default function Library() {
-  const { liked, playlists, playFromSearch, createPlaylist, deletePlaylist, notify, settings, toggleLike, openArtist } = useApp()
+  const { liked, playlists, playFromSearch, preheat, createPlaylist, deletePlaylist, notify, settings, toggleLike, openArtist } = useApp()
   const [filter, setFilter] = useState('All')
   const [query, setQuery] = useState('')
   const [viewMode, setViewMode] = useState('grid')
@@ -79,6 +79,12 @@ export default function Library() {
               <div className="card" onClick={() => liked.length && setOpenLiked(true)}>
                 <div className="card-art liked-art">
                   <I.Heart size={34} liked />
+                  {likedFiltered.length > 0 && (
+                    <button className="card-play" title="Play liked songs"
+                      onClick={(e) => { e.stopPropagation(); playFromSearch(likedFiltered[0], likedFiltered) }}>
+                      <I.Play size={16} />
+                    </button>
+                  )}
                 </div>
                 <div className="card-title">Liked Songs</div>
                 <div className="card-sub">{liked.length} songs</div>
@@ -88,6 +94,12 @@ export default function Library() {
               <div className="card" key={p.id} onClick={() => setOpenPl(p.id)}>
                 <div className="card-art pl-art">
                   {p.tracks[0]?.thumb ? <img src={p.tracks[0].thumb} alt="" onError={(e) => { e.target.style.display = 'none' }} /> : <I.Library size={30} />}
+                  {p.tracks.length > 0 && (
+                    <button className="card-play" title="Play playlist"
+                      onClick={(e) => { e.stopPropagation(); playFromSearch(p.tracks[0], p.tracks) }}>
+                      <I.Play size={16} />
+                    </button>
+                  )}
                 </div>
                 <div className="card-title">{p.name}</div>
                 <div className="card-sub">{p.tracks.length} tracks • {settings?.profile?.name || 'you'}</div>
@@ -97,6 +109,12 @@ export default function Library() {
               <div className="card" key={a.name} onClick={() => openArtist(a.name, a.thumb)}>
                 <div className="card-art artist-art">
                   {a.thumb ? <img src={a.thumb} alt="" onError={(e) => { e.target.style.display = 'none' }} /> : <div className="avatar-circle">{a.name[0]?.toUpperCase()}</div>}
+                  {a.tracks.length > 0 && (
+                    <button className="card-play" title="Play artist"
+                      onClick={(e) => { e.stopPropagation(); playFromSearch(a.tracks[0], a.tracks) }}>
+                      <I.Play size={16} />
+                    </button>
+                  )}
                 </div>
                 <div className="card-title">{a.name}</div>
                 <div className="card-sub">Artist • {a.tracks.length} tracks</div>
@@ -108,7 +126,7 @@ export default function Library() {
       ) : (
         <div className="track-list">
           {likedFiltered.map((t) => (
-            <div className="track-row" key={t.id} onDoubleClick={() => playFromSearch(t, likedFiltered)}>
+            <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, likedFiltered)}>
               <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
               <div className="r-meta">
                 <div className="r-title">{t.title} {t.explicit ? <span className="explicit">E</span> : null}</div>
@@ -138,7 +156,7 @@ export default function Library() {
               <div className="dim pad">empty playlist — double-click songs in search to add them</div>
             )}
             {playlistTracks.map((t) => (
-              <div className="track-row" key={t.id} onDoubleClick={() => playFromSearch(t, playlistTracks)}>
+              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, playlistTracks)}>
                 <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
                 <div className="r-meta">
                   <div className="r-title">{t.title}</div>
@@ -168,7 +186,7 @@ export default function Library() {
               <div className="dim pad">nothing liked yet — search and hit the heart</div>
             )}
             {likedFiltered.map((t) => (
-              <div className="track-row" key={t.id} onDoubleClick={() => playFromSearch(t, likedFiltered)}>
+              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, likedFiltered)}>
                 <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
                 <div className="r-meta">
                   <div className="r-title">{t.title}</div>
