@@ -2,6 +2,12 @@
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
 
 jobs:
   ios:
@@ -12,13 +18,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: iphone/package-lock.json
 
-      - name: Build web bundle
+      - name: Install mobile dependencies
         working-directory: iphone
-        run: |
-          npm install
-          chmod -R +x node_modules/.bin
-          npm run build
+        run: npm ci
+
+      - name: Build full-app web bundle
+        working-directory: iphone
+        run: npm run build
 
       - name: Add iOS platform if missing
         working-directory: iphone
@@ -27,11 +36,80 @@ jobs:
             npx cap add ios
           fi
 
-      - name: Sync web assets into the app
+      - name: Sync native iOS project
         working-directory: iphone
         run: npx cap sync ios
 
-      - name: Build simulator .app
+      - name: Configure iOS metadata and background playback
+        working-directory: iphone
+        run: |
+          python3 - <<'PY'
+          import json
+          import plistlib
+          import re
+          from pathlib import Path
+
+          version = json.loads(Path('package.json').read_text())['version']
+          parts = [int(p) for p in version.split('.')]
+          build_number = parts[0] * 10000 + parts[1] * 100 + (parts[2] if len(parts) > 2 else 0)
+
+          project = Path('ios/App/App.xcodeproj/project.pbxproj')
+          project_text = project.read_text()
+          project_text = re.sub(r'MARKETING_VERSION = [^;]+;', f'MARKETING_VERSION = {version};', project_text)
+          project_text = re.sub(r'CURRENT_PROJECT_VERSION = [^;]+;', f'CURRENT_PROJECT_VERSION = {build_number};', project_text)
+          project.write_text(project_text)
+
+          plist_path = Path('ios/App/App/Info.plist')
+          with plist_path.open('rb') as handle:
+              plist = plistlib.load(handle)
+          ats = plist.setdefault('NSAppTransportSecurity', {})
+          ats['NSAllowsArbitraryLoads'] = True
+          plist['NSLocalNetworkUsageDescription'] = 'Track connects to your music host on the local network.'
+          plist['UIBackgroundModes'] = ['audio']
+          plist['CFBundleDisplayName'] = 'Track'
+          plist['CFBundleName'] = 'Track'
+          with plist_path.open('wb') as handle:
+              plistlib.dump(plist, handle)
+
+          # App icon: generate the full AppIcon.appiconset from the master PNG
+          import subprocess
+          icon_src = Path('resources/icon.png')
+          icon_dir = Path('ios/App/App/Images.xcassets/AppIcon.appiconset')
+          icon_dir.mkdir(parents=True, exist_ok=True)
+          variants = [
+              ('Icon-20@2x.png', 40, 'iphone', '2x', '20x20'),
+              ('Icon-20@3x.png', 60, 'iphone', '3x', '20x20'),
+              ('Icon-29@2x.png', 58, 'iphone', '2x', '29x29'),
+              ('Icon-29@3x.png', 87, 'iphone', '3x', '29x29'),
+              ('Icon-40@2x.png', 80, 'iphone', '2x', '40x40'),
+              ('Icon-40@3x.png', 120, 'iphone', '3x', '40x40'),
+              ('Icon-60@2x.png', 120, 'iphone', '2x', '60x60'),
+              ('Icon-60@3x.png', 180, 'iphone', '3x', '60x60'),
+              ('Icon-20.png', 20, 'ipad', '1x', '20x20'),
+              ('Icon-20@2x.png', 40, 'ipad', '2x', '20x20'),
+              ('Icon-29.png', 29, 'ipad', '1x', '29x29'),
+              ('Icon-29@2x.png', 58, 'ipad', '2x', '29x29'),
+              ('Icon-40.png', 40, 'ipad', '1x', '40x40'),
+              ('Icon-40@2x.png', 80, 'ipad', '2x', '40x40'),
+              ('Icon-76.png', 76, 'ipad', '1x', '76x76'),
+              ('Icon-76@2x.png', 152, 'ipad', '2x', '76x76'),
+              ('Icon-83.5@2x.png', 167, 'ipad', '2x', '83.5x83.5'),
+              ('Icon-1024.png', 1024, 'ios-marketing', '1x', '1024x1024'),
+          ]
+          images = []
+          for name, px, idiom, scale, size in variants:
+              subprocess.run(['sips', '-z', str(px), str(px), str(icon_src),
+                              '--out', str(icon_dir / name)], check=True)
+              images.append({'filename': name, 'idiom': idiom, 'scale': scale, 'size': size})
+          contents = {'images': images, 'info': {'author': 'xcode', 'version': 1}}
+          (icon_dir / 'Contents.json').write_text(json.dumps(contents, indent=2))
+          PY
+
+      - name: Install CocoaPods dependencies
+        working-directory: iphone/ios/App
+        run: pod install
+
+      - name: Build simulator app
         working-directory: iphone/ios/App
         run: |
           xcodebuild -workspace App.xcworkspace \
@@ -50,21 +128,29 @@ jobs:
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -archivePath build/Polaris.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             archive
 
-      - name: Package unsigned IPA
+      - name: Package unsigned IPA and simulator app
         run: |
-          rm -rf iphone/ios/App/build/Payload iphone/ios/App/build/Polaris-unsigned.ipa
+          DEVICE_APP="$(find iphone/ios/App/build/Polaris.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          SIMULATOR_APP="$(find iphone/ios/App/build/Build/Products/Release-iphonesimulator -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$DEVICE_APP"
+          test -n "$SIMULATOR_APP"
+          rm -rf iphone/ios/App/build/Payload iphone/ios/App/build/Polaris-unsigned.ipa iphone/ios/App/build/Polaris-simulator.zip
           mkdir -p iphone/ios/App/build/Payload
-          cp -R iphone/ios/App/build/Polaris.xcarchive/Products/Applications/*.app iphone/ios/App/build/Payload/
-          cd iphone/ios/App/build && zip -qr Polaris-unsigned.ipa Payload
+          cp -R "$DEVICE_APP" iphone/ios/App/build/Payload/
+          (cd iphone/ios/App/build && zip -qry Polaris-unsigned.ipa Payload)
+          (cd "$(dirname "$SIMULATOR_APP")" && zip -qry "$GITHUB_WORKSPACE/iphone/ios/App/build/Polaris-simulator.zip" "$(basename "$SIMULATOR_APP")")
 
       - uses: actions/upload-artifact@v4
         with:
           name: polaris-ios
+          if-no-files-found: error
+          retention-days: 14
           path: |
-            iphone/ios/App/build/Build/Products/Release-iphonesimulator/*.app
             iphone/ios/App/build/Polaris-unsigned.ipa
+            iphone/ios/App/build/Polaris-simulator.zip

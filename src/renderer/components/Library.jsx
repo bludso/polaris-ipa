@@ -1,11 +1,11 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { useApp } from '../app'
 import * as I from './icons'
 
 const FILTERS = ['All', 'Playlists', 'Albums', 'Artists']
 
 export default function Library() {
-  const { liked, playlists, playFromSearch, preheat, createPlaylist, deletePlaylist, notify, settings, toggleLike, openArtist } = useApp()
+  const { liked, playlists, playFromSearch, preheat, prewarm, createPlaylist, deletePlaylist, notify, settings, toggleLike, openArtist, openTrackMenu } = useApp()
   const [filter, setFilter] = useState('All')
   const [query, setQuery] = useState('')
   const [viewMode, setViewMode] = useState('grid')
@@ -47,6 +47,11 @@ export default function Library() {
   }
 
   const playlistTracks = openPl ? playlists.find((p) => p.id === openPl)?.tracks || [] : []
+
+  // pre-warm the top of an opened playlist so the first taps resolve fast
+  useEffect(() => {
+    if (openPl && playlistTracks.length) prewarm(playlistTracks, 3)
+  }, [openPl, playlistTracks, prewarm])
 
   return (
     <div className="library">
@@ -126,16 +131,17 @@ export default function Library() {
       ) : (
         <div className="track-list">
           {likedFiltered.map((t) => (
-            <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, likedFiltered)}>
+            <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onClick={() => playFromSearch(t, likedFiltered)}
+              onContextMenu={(e) => { e.preventDefault(); openTrackMenu(t, e.clientX, e.clientY) }}>
               <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
               <div className="r-meta">
                 <div className="r-title">{t.title} {t.explicit ? <span className="explicit">E</span> : null}</div>
                 <div className="r-artist">
-                  <button className="artist-link" title={`Open ${t.artist}`} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
+                  <button className="artist-link" title={`Open ${t.artist}`} onMouseEnter={() => window.polaris.artistPreheat?.(t.artist)} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
                 </div>
               </div>
               <span className="r-dur">{t.duration}</span>
-              <button className="icon-btn" onClick={() => playFromSearch(t, likedFiltered)}><I.Play size={15} /></button>
+              <button className="icon-btn" onClick={(e) => { e.stopPropagation(); playFromSearch(t, likedFiltered) }}><I.Play size={15} /></button>
             </div>
           ))}
         </div>
@@ -156,16 +162,17 @@ export default function Library() {
               <div className="dim pad">empty playlist — double-click songs in search to add them</div>
             )}
             {playlistTracks.map((t) => (
-              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, playlistTracks)}>
+              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onClick={() => playFromSearch(t, playlistTracks)}
+                onContextMenu={(e) => { e.preventDefault(); openTrackMenu(t, e.clientX, e.clientY) }}>
                 <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
                 <div className="r-meta">
                   <div className="r-title">{t.title}</div>
                   <div className="r-artist">
-                    <button className="artist-link" title={`Open ${t.artist}`} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
+                    <button className="artist-link" title={`Open ${t.artist}`} onMouseEnter={() => window.polaris.artistPreheat?.(t.artist)} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
                   </div>
                 </div>
                 <span className="r-dur">{t.duration}</span>
-                <button className="icon-btn" onClick={() => playFromSearch(t, playlistTracks)}><I.Play size={15} /></button>
+                <button className="icon-btn" onClick={(e) => { e.stopPropagation(); playFromSearch(t, playlistTracks) }}><I.Play size={15} /></button>
               </div>
             ))}
           </div>
@@ -186,17 +193,18 @@ export default function Library() {
               <div className="dim pad">nothing liked yet — search and hit the heart</div>
             )}
             {likedFiltered.map((t) => (
-              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, likedFiltered)}>
+              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onClick={() => playFromSearch(t, likedFiltered)}
+                onContextMenu={(e) => { e.preventDefault(); openTrackMenu(t, e.clientX, e.clientY) }}>
                 <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
                 <div className="r-meta">
                   <div className="r-title">{t.title}</div>
                   <div className="r-artist">
-                    <button className="artist-link" title={`Open ${t.artist}`} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
+                    <button className="artist-link" title={`Open ${t.artist}`} onMouseEnter={() => window.polaris.artistPreheat?.(t.artist)} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
                   </div>
                 </div>
                 <span className="r-dur">{t.duration}</span>
-                <button className="icon-btn" onClick={() => playFromSearch(t, likedFiltered)} title="Play"><I.Play size={15} /></button>
-                <button className="icon-btn heart liked" onClick={() => toggleLike(t)} title="Unlike"><I.Heart size={15} liked /></button>
+                <button className="icon-btn" onClick={(e) => { e.stopPropagation(); playFromSearch(t, likedFiltered) }} title="Play"><I.Play size={15} /></button>
+                <button className="icon-btn heart liked" onClick={(e) => { e.stopPropagation(); toggleLike(t) }} title="Unlike"><I.Heart size={15} liked /></button>
               </div>
             ))}
           </div>

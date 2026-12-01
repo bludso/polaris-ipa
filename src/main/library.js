@@ -1,6 +1,7 @@
 const { app } = require('electron')
 const fs = require('fs')
 const path = require('path')
+const accounts = require('./accounts')
 
 const DEFAULTS = {
   liked: [],      // [{...track}]
@@ -10,22 +11,38 @@ const DEFAULTS = {
 }
 
 let cache = null
+let cacheFile = null
 
-function file() { return path.join(app.getPath('userData'), 'polaris-library.json') }
+function file() {
+  const id = accounts.getActiveId()
+  return id
+    ? path.join(app.getPath('userData'), 'accounts', id, 'polaris-library.json')
+    : path.join(app.getPath('userData'), 'polaris-library.json')
+}
 
 function get() {
-  if (cache) return cache
+  const target = file()
+  if (cache && cacheFile === target) return cache
   try {
-    cache = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(file(), 'utf8')) }
+    cache = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(target, 'utf8')) }
   } catch {
     cache = { ...DEFAULTS }
   }
+  cacheFile = target
   return cache
 }
 
 function set(data) {
-  cache = data
-  try { fs.writeFileSync(file(), JSON.stringify(data, null, 2)) } catch {}
+  const target = file()
+  // a cloud pull replaces the library wholesale but carries no recents —
+  // keep the local recent searches unless the caller explicitly set them
+  const prev = cacheFile === target ? cache : get()
+  const merged = data && !('recentSearches' in data) && Array.isArray(prev?.recentSearches)
+    ? { ...data, recentSearches: prev.recentSearches }
+    : data
+  cache = merged
+  cacheFile = target
+  try { fs.writeFileSync(target, JSON.stringify(merged, null, 2)) } catch {}
   return cache
 }
 

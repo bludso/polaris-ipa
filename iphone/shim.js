@@ -1,12 +1,23 @@
 // Polaris iOS shim — native stand-in for the Electron preload.
 // The renderer only ever talks to window.polaris; on iPhone that surface is
-// implemented here: YouTube Innertube for search/resolve (no yt-dlp binary
-// can run on iOS), lrclib/ovh/Genius for lyrics, localStorage for library
-// and settings, and a WebSocket client for listening rooms.
+// implemented here: the Polaris cloud backend for accounts, sync, search and
+// stream resolution (innertube is CORS-blocked inside WKWebView/Android
+// WebView, so the cloud proxies it), lrclib/ovh/Genius for lyrics,
+// localStorage for library and settings, and a WebSocket client for the
+// sync hub and listening rooms.
 
-const VERSION = '0.5.7'
-const INNERTUBE_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'
-const API_BASE = 'https://www.youtube.com/youtubei/v1'
+// Side-effect import registers the Preferences proxy on Capacitor.Plugins —
+// without it window.Capacitor.Plugins.Preferences is never populated.
+import '@capacitor/preferences'
+
+const VERSION = '0.12.7'
+const IS_ANDROID = /Android/i.test(navigator.userAgent || '')
+const PLATFORM = IS_ANDROID ? 'android' : 'ios'
+// Every Polaris call — search, mixes, top albums, stream resolution, auth,
+// account sync — goes to the cloud backend. Album tracklists come from the
+// public Deezer API; lyrics from lrclib/ovh. No other providers.
+const CLOUD_BASE = 'https://92-6-59-218.nip.io'
+const CLOUD_WS = 'wss://92-6-59-218.nip.io/sync'
 
 // ---------- tiny event emitter (mirrors ipcRenderer.on('app:event')) ----------
 const listeners = new Map()
@@ -21,272 +32,319 @@ function emit(name, payload) {
 
 // ---------- storage ----------
 const LS_LIB = 'polaris-ios-library'
+const LS_RECENT = 'polaris-ios-recent'
 const LS_SET = 'polaris-ios-settings'
+const LS_SYNC = 'polaris-connect'
+const LS_DEVICE = 'polaris-device'
 const DEFAULT_SETTINGS = {
   autoplaySimilar: true, doubleClick: 'play', playbackContext: 'empty',
   pauseOnDeviceChange: true, integrations: { youtube: true, discordRpc: false },
-  appearance: { theme: 'dark', blurBackground: true },
+  appearance: { theme: 'dark', themeId: '', blurBackground: true },
   overlay: { enabled: false, position: 'top-right' },
-  cache: { maxMb: 2048 }, profile: { name: 'bludso', handle: '@bludso', avatar: 'B' }, pro: true
+  cache: { maxMb: 2048 }, profile: null, pro: false
+}
+function prefStore() {
+  return window.Capacitor?.Plugins?.Preferences || null
 }
 function lsGet(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback } catch { return fallback }
 }
 function lsSet(key, val) {
   try { localStorage.setItem(key, JSON.stringify(val)) } catch {}
+  // write-through to native storage — Android/iOS can reclaim WebView data
+  // when the OS kills the process, native Preferences survives that
+  try { prefStore()?.set({ key, value: JSON.stringify(val) }) } catch {}
 }
-
-// ---------- innertube ----------
-// Client pair verified live 2026-11: VISIONOS passes search (ANDROID/others
-// now 400), IOS_PRODUCER returns OK playability with direct stream urls.
-function innertubeContext(clientName, clientVersion) {
-  if (clientName === 'VISIONOS') {
-    return {
-      client: {
-        clientName, clientVersion,
-        deviceMake: 'Apple', deviceModel: 'RealityDevice17,1',
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
-        osName: 'visionOS', osVersion: '26.5.23O471',
-        hl: 'en', gl: 'US', utcOffsetMinutes: 0
-      },
-      user: { lockedSafetyMode: false }
-    }
-  }
-  return {
-    client: {
-      clientName, clientVersion,
-      deviceMake: 'Apple', deviceModel: 'iPhone16,2',
-      userAgent: 'com.google.ios.youtubeproducer/' + clientVersion + ' (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      osName: 'iPhone', osVersion: '18.3.2.22D82',
-      hl: 'en', gl: 'US', utcOffsetMinutes: 0
-    },
-    user: { lockedSafetyMode: false }
+// restore from native Preferences when WebView localStorage came back empty
+function prefRestore() {
+  const store = prefStore()
+  if (!store) return
+  for (const key of [LS_LIB, LS_RECENT, LS_SET]) {
+    try {
+      if (localStorage.getItem(key)) continue
+      store.get({ key }).then((r) => {
+        if (r?.value != null && !localStorage.getItem(key)) localStorage.setItem(key, r.value)
+      }).catch(() => {})
+    } catch {}
   }
 }
+prefRestore()
 
-async function innertubePost(endpoint, body) {
-  const r = await fetch(`${API_BASE}/${endpoint}?key=${INNERTUBE_KEY}&prettyPrint=false`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000)
-  })
-  if (!r.ok) throw new Error('innertube http ' + r.status)
-  return r.json()
-}
+// ---------- polaris connect: cloud accounts + sync hub (ports connectClient.js) ----------
+let syncTokens = null // { accessToken, refreshToken, expiresAt, user }
+let syncWs = null
+let syncStopping = false
+let syncReconnectTimer = null
 
-function fmtDuration(seconds) {
-  if (!seconds || !isFinite(seconds)) return ''
-  const m = Math.floor(seconds / 60)
-  const s = Math.floor(seconds % 60)
-  return `${m}:${String(s).padStart(2, '0')}`
-}
-
-function parseDuration(text) {
-  if (!text) return 0
-  const parts = String(text).split(':').map(Number)
-  let sec = 0
-  for (const p of parts) sec = sec * 60 + (p || 0)
-  return sec
-}
-
-// deep-traverse for renderer objects carrying a videoId + title — covers
-// videoRenderer (search) and musicResponsiveListItemRenderer (music shelves)
-function walk(obj, fn) {
-  if (!obj || typeof obj !== 'object') return
-  if (Array.isArray(obj)) { for (const x of obj) walk(x, fn); return }
-  fn(obj)
-  for (const k of Object.keys(obj)) walk(obj[k], fn)
-}
-
-const textOf = (runs) => (runs || []).map((r) => r.text || '').join('').trim()
-
-function collectTracks(json) {
-  const seen = new Set()
-  const out = []
-  walk(json, (o) => {
-    if (!o.videoId || !o.title?.runs) return
-    const id = o.videoId
-    if (seen.has(id)) return
-    const title = textOf(o.title.runs)
-    if (!title || /^https?:/.test(title)) return
-    seen.add(id)
-    const seconds = o.lengthText?.simpleText ? parseDuration(o.lengthText.simpleText) : (o.lengthSeconds ? Number(o.lengthSeconds) : 0)
-    let artist = ''
-    if (o.ownerText?.runs) artist = textOf(o.ownerText.runs)
-    if (!artist && o.longBylineText?.runs) artist = textOf(o.longBylineText.runs)
-    if (!artist && o.shortBylineText?.runs) artist = textOf(o.shortBylineText.runs)
-    if (!artist) {
-      // music items nest the artist under flexColumns secondary text
-      const sec = o.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
-      if (sec) artist = textOf(sec)
-    }
-    artist = (artist || 'Unknown').replace(/\s*-\s*Topic$/i, '').replace(/^\s*[\u2022·]\s*/, '')
-    const thumbs = o.thumbnail?.thumbnails || o.thumbnails || []
-    const thumb = thumbs.length ? thumbs[thumbs.length - 1].url : ''
-    const album = textOf(o.album?.runs || o.albumName?.runs || [])
-    out.push({
-      id,
-      title,
-      artist,
-      album,
-      thumb,
-      duration: fmtDuration(seconds),
-      seconds,
-      url: `https://www.youtube.com/watch?v=${id}`,
-      source: 'youtube',
-      explicit: /explicit/i.test(title)
-    })
-  })
-  return out
-}
-
-// ---------- player / stream resolve ----------
-async function fetchPlayer(videoId) {
-  return innertubePost('player', {
-    context: innertubeContext('IOS', '19.09.3'),
-    videoId,
-    contentCheckOk: true,
-    racyCheckOk: true
-  })
-}
-
-// the standard 3-op cipher (splice/swap/reverse) — used only when the
-// player response hands back signatureCipher instead of a plain url
-async function decipher(cipheredUrl) {
-  const sp = new URL(cipheredUrl).searchParams.get('s') || ''
-  if (!sp) return cipheredUrl
-  // need base.js: the caller passes the watch url
-  const watchUrl = decipher._watchUrl || ''
-  if (!watchUrl) throw new Error('no watch url for decipher')
-  const html = await (await fetch(watchUrl, { signal: AbortSignal.timeout(10000) })).text()
-  const jsMatch = html.match(/"jsUrl":"([^"]+)"/) || html.match(/src="(\/s\/player\/[^"]+\.js)"/)
-  if (!jsMatch) throw new Error('base.js not found')
-  const jsUrl = jsMatch[1].startsWith('http') ? jsMatch[1] : 'https://www.youtube.com' + jsMatch[1]
-  const base = await (await fetch(jsUrl, { signal: AbortSignal.timeout(10000) })).text()
-  // find the deobfuscation entry: NAME=function(a){a=a.split("")
-  const entry = base.match(/([a-zA-Z0-9$_]{2,})\s*=\s*function\s*\(\s*a\s*\)\s*\{\s*a\s*=\s*a\.split\(""\)/)
-  if (!entry) throw new Error('decipher entry not found')
-  const name = entry[1]
-  const objRe = new RegExp(`var\\s+${name}\\s*=\\s*\\{([\\s\\S]*?)\\};`)
-  const objMatch = base.match(objRe) || base.match(new RegExp(`${name}\\s*=\\s*\\{([\\s\\S]*?)\\};`))
-  if (!objMatch) throw new Error('decipher table not found')
-  // full op bodies so splice/swap/reverse are distinguishable
-  const opBodies = new Map()
-  for (const m of objMatch[1].matchAll(/([a-zA-Z0-9$_]+)\s*:\s*function\s*\([^)]*\)\s*\{([\s\S]*?)\}/g)) {
-    opBodies.set(m[1], m[2])
+function syncDeviceId() {
+  let meta = lsGet(LS_DEVICE, null)
+  if (!meta?.id) {
+    meta = { id: 'mobile-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)) }
+    lsSet(LS_DEVICE, meta)
   }
-  // the caller sequence: NAME.op(a[,N]) in execution order
-  const calls = [...base.matchAll(new RegExp(`${name}\\.([a-zA-Z0-9$_]+)\\(a(?:,(\\d+))?\\)`, 'g'))]
-    .map((m) => ({ op: m[1], n: m[2] ? Number(m[2]) : 0 }))
-  let sig = sp.split('')
-  for (const c of calls) {
-    const body = opBodies.get(c.op) || ''
-    if (!body) continue
-    if (body.includes('splice')) {
-      sig.splice(0, c.n)
-    } else if (body.includes('reverse')) {
-      sig.reverse()
-    } else if (body.includes('%')) {
-      const b = sig[0]
-      sig[0] = sig[c.n % sig.length]
-      sig[c.n] = b
-    }
-  }
-  sig = sig.join('')
-  const u = new URL(cipheredUrl)
-  u.searchParams.set('sig', sig)
-  u.searchParams.delete('s')
-  return u.toString()
+  return meta.id
 }
 
-async function resolve(id, url) {
-  const videoId = id || (url && new URL(url).searchParams.get('v')) || null
-  if (!videoId) throw new Error('nothing to resolve')
-  const watchUrl = url || `https://www.youtube.com/watch?v=${videoId}`
-  decipher._watchUrl = watchUrl
-
-  // ANDROID client first (most reliable format list), IOS as fallback
-  let json
+async function cloudFetch(p, { method = 'GET', body, auth = true, retry = true } = {}) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (auth && syncTokens?.accessToken) headers.Authorization = 'Bearer ' + syncTokens.accessToken
+  let res
   try {
-    json = await innertubePost('player', {
-      context: innertubeContext('ANDROID', '19.09.37'),
-      videoId,
-      contentCheckOk: true,
-      racyCheckOk: true
+    res = await fetch(CLOUD_BASE + p, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body)
     })
-  } catch {
-    json = await fetchPlayer(videoId)
+  } catch (err) {
+    throw new Error(`cloud unreachable (${CLOUD_BASE}): ${err?.message || err}`)
   }
-  if (json?.playabilityStatus?.status && !['OK', 'LIVE_STREAM_OFFLINE'].includes(json.playabilityStatus.status)) {
-    throw new Error(json.playabilityStatus.reason || 'not playable')
+  const json = await res.json().catch(() => ({}))
+  if (res.status === 401 && auth && syncTokens?.refreshToken && p !== '/auth/login' && p !== '/auth/refresh') {
+    if (await syncRefresh()) return cloudFetch(p, { method, body, auth })
   }
-  const sd = json?.streamingData
-  const formats = [...(sd?.adaptiveFormats || []), ...(sd?.formats || [])]
-  const audio = formats.filter((f) => /^audio\//.test(f.mimeType || ''))
-  if (!audio.length) throw new Error('no audio format returned')
-  // WKWebView plays m4a natively; opus/webm support is spotty — prefer mp4
-  audio.sort((a, b) => {
-    const score = (f) => ((/audio\/mp4/.test(f.mimeType) ? 0 : 1)) * 1000 - (f.bitrate || 0)
-    return score(a) - score(b)
-  })
-  let streamUrl = null
-  for (const f of audio) {
-    if (f.url) { streamUrl = f.url; break }
-    if (f.signatureCipher) {
-      const params = new URLSearchParams(f.signatureCipher)
-      const u = params.get('url')
-      if (u) {
-        const ciphered = new URL(u)
-        ciphered.searchParams.set('s', params.get('s') || '')
-        streamUrl = await decipher(ciphered.toString()).catch(() => null)
-        if (streamUrl) break
+  // transient backend 502/503: one quiet retry after 800ms — non-blocking,
+  // so a busy yt-dlp queue never freezes or loops the mobile UI
+  if ((res.status === 502 || res.status === 503) && retry) {
+    await new Promise((r) => setTimeout(r, 800))
+    return cloudFetch(p, { method, body, auth, retry: false })
+  }
+  if (!res.ok) throw new Error(json.error ? `HTTP ${res.status}: ${json.error}` : `HTTP ${res.status} ${res.statusText}`)
+  return json
+}
+
+function syncSave() {
+  if (syncTokens) lsSet(LS_SYNC, syncTokens)
+  else { try { localStorage.removeItem(LS_SYNC) } catch {} }
+}
+
+function syncApplyPair(pair) {
+  syncTokens = { accessToken: pair.accessToken, refreshToken: pair.refreshToken, expiresAt: pair.expiresAt, user: pair.user }
+  syncSave()
+  emit('sync:account', syncTokens.user)
+}
+
+async function syncRefresh() {
+  if (!syncTokens?.refreshToken) return false
+  try {
+    const res = await fetch(CLOUD_BASE + '/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: syncTokens.refreshToken })
+    })
+    if (!res.ok) return false
+    syncApplyPair(await res.json())
+    return true
+  } catch { return false }
+}
+
+function syncScheduleReconnect() {
+  if (syncStopping || !syncTokens || syncReconnectTimer) return
+  syncReconnectTimer = setTimeout(() => { syncReconnectTimer = null; syncConnectWs() }, 5000)
+}
+
+function syncConnectWs() {
+  if (!syncTokens || syncStopping) return
+  try {
+    syncWs = new WebSocket(CLOUD_WS)
+  } catch { syncScheduleReconnect(); return }
+
+  syncWs.onopen = () => {
+    syncWs.send(JSON.stringify({ type: 'auth', accessToken: syncTokens.accessToken }))
+    syncWs.send(JSON.stringify({
+      type: 'hello',
+      device: {
+        id: syncDeviceId(),
+        name: IS_ANDROID ? 'Android Phone' : 'iPhone',
+        type: 'mobile',
+        volume: 0.8,
+        isActive: true
       }
+    }))
+  }
+  syncWs.onmessage = (ev) => {
+    let msg
+    try { msg = JSON.parse(ev.data) } catch { return }
+    if (msg.type === 'authed') emit('sync:status', { connected: true, user: msg.user })
+    else if (msg.type === 'auth_error') {
+      syncTokens = null; syncSave()
+      try { syncWs?.close() } catch {}
+      syncWs = null
+      emit('sync:status', { connected: false, error: msg.error })
+    } else if (msg.type === 'devices') emit('sync:devices', msg.devices)
+    else if (msg.type === 'command') emit('sync:command', msg.command)
+    else if (msg.type === 'playback') emit('sync:playback', msg.state)
+  }
+  syncWs.onclose = () => { syncWs = null; emit('sync:status', { connected: false }); syncScheduleReconnect() }
+  syncWs.onerror = () => { try { syncWs?.close() } catch {} }
+}
+
+function syncDisconnectWs() {
+  syncStopping = true
+  if (syncReconnectTimer) { clearTimeout(syncReconnectTimer); syncReconnectTimer = null }
+  try { syncWs?.close() } catch {}
+  syncWs = null
+  syncStopping = false
+}
+
+async function syncLogin(username, password) {
+  const pair = await cloudFetch('/auth/login', { method: 'POST', body: { username, password }, auth: false })
+  syncApplyPair(pair)
+  syncConnectWs()
+  return pair.user
+}
+
+async function syncRegister(username, password) {
+  const pair = await cloudFetch('/auth/register', { method: 'POST', body: { username, password }, auth: false })
+  syncApplyPair(pair)
+  syncConnectWs()
+  return pair.user
+}
+
+async function syncLogout() {
+  if (syncTokens?.refreshToken) cloudFetch('/auth/logout', { method: 'POST', body: { refreshToken: syncTokens.refreshToken }, auth: false }).catch(() => {})
+  syncTokens = null
+  syncSave()
+  syncDisconnectWs()
+  emit('sync:status', { connected: false })
+  return true
+}
+
+function syncStatus() {
+  return {
+    connected: !!(syncWs && syncWs.readyState === WebSocket.OPEN),
+    user: syncTokens?.user || null
+  }
+}
+
+function syncState(state) {
+  if (syncWs && syncWs.readyState === WebSocket.OPEN) {
+    syncWs.send(JSON.stringify({ type: 'state', state }))
+  }
+  return Promise.resolve(true)
+}
+
+function syncCommand(command) {
+  if (syncWs && syncWs.readyState === WebSocket.OPEN) {
+    syncWs.send(JSON.stringify({ type: 'command', command }))
+  }
+  return Promise.resolve(true)
+}
+
+function syncTransfer(deviceId, positionMs) {
+  syncCommand({ kind: 'transfer', toDeviceId: deviceId, positionMs })
+  return Promise.resolve(true)
+}
+
+function syncApi(method, path, body) {
+  // wrap to the desktop IPC shape ({ok, data}) so the shared renderer
+  // pull/merge logic works identically on both platforms
+  return cloudFetch(path, { method, body }).then((data) => ({ ok: true, data }))
+}
+
+async function syncBoot() {
+  syncTokens = lsGet(LS_SYNC, null)
+  if (syncTokens) {
+    const ok = await syncRefresh().catch(() => false)
+    if (ok) syncConnectWs()
+    else { syncTokens = null; syncSave() }
+  }
+  emit('sync:status', syncStatus())
+}
+
+// ---------- music api (cloud-only) ----------
+const NON_SONG_TITLE = /\b(mix(es|ed|ing)?|compilation|playlist|full\s*album|album|vlog|podcast|episode|interview|reaction|tutorial|trailer|teaser|gameplay|let'?s\s*play|livestream|live\s*stream|documentary|movie|film|karaoke|nightcore|slowed|sped\s*up|8d|1\s*hour|10\s*hours|mashup|medley|megamix|mixtape|news|headlines|speech|press\s*conference|presser|statement|address|sermon|lecture|keynote|debate|hearing|testimony|announcement|briefing|monologue|talk\s*show|stand\s*-?\s*up|q\s*&\s*a|town\s*hall|rally|inauguration|swearing\s*-?\s*in|breaking\s*news|coverage|report|conference|summit|panel|discussion|commentary|analysis|explainer)\b/i
+const NON_MUSIC_CHANNEL = /\b(news|broadcast|podcast|press|network|parliament|congress|senate|hearing|cspan|c-span|cnn|bbc|fox|msnbc|sky\s*news|npr|pbs|reuters|ap\s*archive|bloomberg|guardian|telegraph|times\s*radio|talk\s*radio|radio\s*station|live\s*stream|debate|interview|town\s*hall|official\s*channel\s*of)\b/i
+const isSong = (t) => {
+  if (!t?.id) return false
+  const s = Number(t.seconds) || 0
+  if (s < 15 || s > 1200) return false
+  if (NON_SONG_TITLE.test(String(t.title || ''))) return false
+  const ch = String(t.channel || '')
+  if (ch && !/topic|vevo/i.test(ch) && NON_MUSIC_CHANNEL.test(ch)) return false
+  return true
+}
+
+function maskUrl(u) {
+  // yt signature params never leave the log; the host + route is the diagnostic
+  return String(u || '').replace(/([?&](sig|lsig|expire|ei|ip|ipbits|mn|ms|mv|pl|sp|itag|source|requiressl|xpc|alr|c|id|rn|rbuf|keepalive|ratebypass|initcwndbps|lmt|mt|range)=)[^&]*/gi, '$1…')
+}
+
+// a resolve value's url must be an absolute stream URL on CLOUD_BASE before
+// it reaches <audio>. empty/relative values and raw provider URLs
+// (googlevideo/manifest — IP-bound to the backend's own network) get rebuilt
+// onto the /v1/stream proxy instead of failing inside the media element.
+function normalizeStreamUrl(value, id) {
+  const vid = value?.track?.id || id || ''
+  const raw = typeof value?.url === 'string' ? value.url.trim() : ''
+  let url = raw
+  let normalized = null
+  try {
+    const cloudHost = new URL(CLOUD_BASE).host
+    if (!raw) {
+      url = `${CLOUD_BASE}/v1/stream/${encodeURIComponent(vid)}`
+      normalized = 'empty'
+    } else if (!/^https?:\/\//i.test(raw)) {
+      url = `${CLOUD_BASE}${raw.startsWith('/') ? '' : '/'}${raw}`
+      normalized = 'relative'
+    } else if (new URL(raw).host !== cloudHost && vid) {
+      url = `${CLOUD_BASE}/v1/stream/${encodeURIComponent(vid)}`
+      normalized = 'foreign-host'
+    }
+  } catch {
+    if (vid) {
+      url = `${CLOUD_BASE}/v1/stream/${encodeURIComponent(vid)}`
+      normalized = 'unparseable'
     }
   }
-  if (!streamUrl) throw new Error('could not build stream url')
+  return { url, normalized }
+}
 
-  const vd = json?.videoDetails || {}
-  const track = {
-    id: videoId,
-    title: vd.title || 'Unknown',
-    artist: (vd.author || 'Unknown').replace(/\s*-\s*Topic$/i, ''),
-    album: '',
-    thumb: vd.thumbnail?.thumbnails?.length ? vd.thumbnail.thumbnails[vd.thumbnail.thumbnails.length - 1].url : '',
-    duration: fmtDuration(Number(vd.lengthSeconds) || 0),
-    seconds: Number(vd.lengthSeconds) || 0,
-    url: watchUrl,
-    source: 'youtube',
-    explicit: /explicit/i.test(vd.title || '')
-  }
-  return { track, url: streamUrl }
+async function resolve(id, url, fresh, priority = 'high') {
+  // stream resolution always goes through the cloud backend — yt-dlp on the
+  // server hands back a direct, CORS-clean stream url. Prefetches ride 'low'
+  // so a user tap can jump the queue and steal a slot server-side.
+  const value = await cloudFetch('/v1/resolve', { method: 'POST', body: { id: id || '', url: url || '', fresh: !!fresh, priority: priority === 'low' ? 'low' : 'high' } })
+  const { url: streamUrl, normalized } = normalizeStreamUrl(value, id)
+  console.log(`[polaris] resolve id=${id || value?.track?.id || '?'} videoId=${value?.track?.id || id || '?'} url=${maskUrl(streamUrl)} rawUrl=${maskUrl(value?.rawUrl || value?.url || '')} normalized=${normalized || 'none'} expiresAt=${value?.expiresAt ?? 'n/a'}`)
+  return { ...value, url: streamUrl }
 }
 
 async function search(query, source = 'all', limit = 12) {
   const n = Math.min(Math.max(Number(limit) || 12, 1), 30)
-  const out = []
-  if (source === 'all' || source === 'youtube') {
-    const json = await innertubePost('search', {
-      context: innertubeContext('ANDROID', '19.09.37'),
-      query: String(query).slice(0, 200)
-    })
-    out.push(...collectTracks(json))
-  }
-  // dedupe by title+artist, stable order — same shape as the desktop path
-  const seen = new Set()
-  return out.filter((t) => {
-    const k = (t.title + '|' + t.artist).toLowerCase()
-    if (seen.has(k)) return false
-    seen.add(k)
-    return true
-  }).slice(0, n)
+  const j = await cloudFetch('/v1/search', {
+    method: 'POST',
+    body: { query: String(query).slice(0, 200), source, limit: n }
+  })
+  return (j.tracks || []).filter(isSong).slice(0, n)
+}
+
+// album shelves need full-album videos — the only songsOnly:false caller
+async function searchAlbums(query, limit = 2) {
+  const n = Math.min(Math.max(Number(limit) || 2, 1), 30)
+  const j = await cloudFetch('/v1/search', {
+    method: 'POST',
+    body: { query: String(query).slice(0, 200), source: 'youtube', limit: n, songsOnly: false }
+  })
+  return (j.tracks || []).slice(0, n)
+}
+
+async function related(id, limit = 12) {
+  const j = await cloudFetch('/v1/related', {
+    method: 'POST',
+    body: { id: String(id || '').slice(0, 200), limit: Math.min(Math.max(Number(limit) || 12, 1), 20) }
+  })
+  return (j.tracks || []).filter((t) => t && t.id && t.id !== String(id))
+}
+
+function cancelSearch() {
+  // cloud searches are short-lived fetches; nothing long-running to abort
 }
 
 async function artistPage(artist, limit = 24) {
   const n = Math.min(Math.max(Number(limit) || 24, 8), 40)
   let albums = []
   let singles = []
-  try { albums = await search(`${artist} full album`, 'youtube', 12) } catch {}
+  try { albums = await searchAlbums(`${artist} full album`, 12) } catch {}
   try { singles = await search(artist, 'youtube', 20) } catch {}
   return {
     artist,
@@ -295,12 +353,169 @@ async function artistPage(artist, limit = 24) {
   }
 }
 
+// ---------- structured album pages (deezer tracklist + cloud matching) ----------
+const DEEZER = 'https://api.deezer.com'
+const albumCache = new Map() // key -> { page, at }
+const ALBUM_TTL = 6 * 60 * 60 * 1000
+
+async function deezerGet(p) {
+  const r = await fetch(DEEZER + p, {
+    signal: AbortSignal.timeout(8000),
+    headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14) Track/0.12.7' }
+  })
+  if (!r.ok) throw new Error('deezer http ' + r.status)
+  const j = await r.json()
+  if (j.error) throw new Error('deezer api: ' + j.error.message)
+  return j
+}
+
+function normTokens(s) {
+  return String(s).toLowerCase().normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/).filter(Boolean)
+}
+const FEAT_WORDS = new Set(['feat', 'ft', 'featuring'])
+function titleMatches(singleTokens, videoTokens) {
+  const req = singleTokens.filter((w) => !FEAT_WORDS.has(w))
+  return req.length > 0 && req.every((w) => videoTokens.includes(w))
+}
+function albumKey(albumId, title, artist) {
+  const ta = normTokens(`${title} ${artist}`).join(' ')
+  return `${String(albumId || '').trim()}:${ta}`.toLowerCase()
+}
+function fmtDur(seconds) {
+  if (!seconds || !isFinite(seconds)) return ''
+  const m = Math.floor(seconds / 60)
+  const s = Math.floor(seconds % 60)
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+async function deezerAlbum(dzId) {
+  const j = await deezerGet(`/album/${dzId}`)
+  const artist = j.artist?.name || ''
+  // deezer sometimes returns track_position 0 for every row — index it then
+  const tracks = (j.tracks?.data || []).map((t, i) => ({
+    position: t.track_position || i + 1,
+    title: t.title || 'Unknown',
+    seconds: t.duration || 0,
+    explicit: !!t.explicit_lyrics,
+    artist: t.artist?.name || artist
+  }))
+  return {
+    id: 'dz-' + j.id,
+    title: j.title,
+    artist,
+    thumb: j.cover_big || j.cover || '',
+    year: String(j.release_date || '').slice(0, 4),
+    totalSeconds: j.duration || 0,
+    tracks
+  }
+}
+
+async function albumPage(albumId, title, artist) {
+  const key = albumKey(albumId, title, artist)
+  const cached = albumCache.get(key)
+  if (cached && cached.at > Date.now() - ALBUM_TTL) return cached.page
+  if (cached) albumCache.delete(key)
+
+  let meta
+  if (String(albumId || '').startsWith('dz-')) meta = await deezerAlbum(String(albumId).slice(3))
+  else {
+    const base = String(title).split(/[(\[]/)[0]
+      .replace(/\b(full album|official (video|audio)|album)\b/gi, ' ')
+      .trim()
+    const tries = [`${base} ${artist}`, base].filter((q) => normTokens(q).length)
+    meta = null
+    for (const q of tries) {
+      const sr = await deezerGet('/search/album?q=' + encodeURIComponent(q) + '&limit=10')
+      const rows = sr.data || []
+      if (!rows.length) continue
+      const clean = (s) => normTokens(String(s).split(/[(\[]/)[0]).join(' ')
+      const exact = rows.find((a) => clean(a.title) === clean(base)) || rows[0]
+      meta = await deezerAlbum(exact.id)
+      break
+    }
+    if (!meta) throw new Error('album not found on deezer')
+  }
+
+  const [p1, p2] = await Promise.all([
+    search(meta.artist || artist, 'youtube', 30).catch(() => []),
+    search(`${meta.artist || artist} songs`, 'youtube', 15).catch(() => [])
+  ])
+  const seen = new Set()
+  const pool = []
+  for (const p of [...p1, ...p2]) {
+    if (seen.has(p.id)) continue
+    seen.add(p.id)
+    pool.push(p)
+  }
+  const used = new Set()
+  const matched = meta.tracks.map((t) => {
+    const base = t.title.split(/[(\[]/)[0].trim()
+    const st = normTokens(base || t.title)
+    const m = pool.find((p) => !used.has(p.id) && titleMatches(st, normTokens(p.title)))
+    if (m) used.add(m.id)
+    return { ...t, yt: m || null }
+  })
+  // per-track fallback for misses, 4 concurrent, 20 cap
+  const missing = matched.filter((t) => !t.yt).slice(0, 20)
+  let i = 0
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (i < missing.length) {
+      const t = missing[i++]
+      try {
+        const base = t.title.split(/[(\[]/)[0].trim()
+        const r = await search(`${meta.artist || artist} ${base}`, 'youtube', 1)
+        if (r.length) t.yt = r[0]
+      } catch {}
+    }
+  }))
+
+  const page = {
+    id: meta.id,
+    title: meta.title,
+    artist: meta.artist,
+    thumb: meta.thumb,
+    year: meta.year,
+    totalSeconds: meta.totalSeconds,
+    count: meta.tracks.length,
+    tracks: matched.map((t) => ({
+      id: t.yt?.id || `dz-${t.position || 0}`,
+      title: t.title,
+      artist: t.artist || meta.artist,
+      album: meta.title,
+      thumb: t.yt?.thumb || meta.thumb,
+      duration: fmtDur(t.yt?.seconds || t.seconds),
+      seconds: t.yt?.seconds || t.seconds,
+      url: t.yt?.url || '',
+      source: t.yt ? 'YouTube' : 'deezer',
+      explicit: t.explicit || !!t.yt?.explicit,
+      position: t.position
+    }))
+  }
+  albumCache.set(key, { page, at: Date.now() })
+  if (albumCache.size > 40) albumCache.delete(albumCache.keys().next().value)
+  return page
+}
+
+async function albumPreheat(albumId, title, artist) {
+  try { await albumPage(albumId, title, artist) } catch {}
+  return true
+}
+
 // ---------- lyrics (ported from src/main/lyrics.js — pure fetch, portable) ----------
 const lyricCache = new Map()
-const cleanLyric = (s) => (s || '').replace(/\s*\(feat[^)]*\)/i, '').replace(/\s*\[[^\]]*\]/g, '').trim()
+const cleanLyric = (s) => (s || '')
+  .replace(/\s*[\[(](?:feat\.?|ft\.?|with)\b[^\])]*[\])]/gi, '')
+  .replace(/\s*[\[(][^\])]*[\])]\s*/g, ' ')
+  .replace(/\s*[-–—]\s*(?:official\s+)?(?:video|audio|lyrics?|visualizer)\s*$/i, '')
+  .replace(/\s+/g, ' ')
+  .trim()
+const compactMeta = (s) => cleanLyric(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 
 async function tryJsonLyrics(u) {
-  const r = await fetch(u, { headers: { 'User-Agent': 'Polaris/0.5.7 (iOS)' }, signal: AbortSignal.timeout(8000) })
+  const r = await fetch(u, { headers: { 'User-Agent': 'Track/0.12.7 (iOS)' }, signal: AbortSignal.timeout(8000) })
   if (!r.ok) return null
   return r.json()
 }
@@ -318,9 +533,11 @@ function parseLrc(lrc) {
 }
 
 async function getLyrics(title, artist, album, duration) {
-  const t = cleanLyric(title)
-  const a = cleanLyric(artist)
+  let t = cleanLyric(title)
+  const a = cleanLyric(artist).replace(/VEVO$/i, '').trim()
   const al = cleanLyric(album || '')
+  const titleParts = t.split(/\s+[-–—]\s+/)
+  if (titleParts.length > 1 && compactMeta(titleParts[0]) === compactMeta(a)) t = titleParts.slice(1).join(' - ')
   const key = (t + '|' + a + '|' + al + '|' + (duration || '')).toLowerCase()
   if (lyricCache.has(key)) return lyricCache.get(key)
 
@@ -337,6 +554,11 @@ async function getLyrics(title, artist, album, duration) {
     if (duration) q.set('duration', String(Math.round(duration)))
     const exact = await tryJsonLyrics(`https://lrclib.net/api/get?${q.toString()}`).catch(() => null)
     if (exact?.syncedLyrics) hit = exact
+  }
+  if (!hit?.syncedLyrics && t) {
+    const data = await tryJsonLyrics(`https://lrclib.net/api/search?track_name=${encodeURIComponent(t)}`).catch(() => null)
+    const synced = (data || []).filter((d) => d.syncedLyrics)
+    hit = (duration && synced.find((d) => Math.abs((d.duration || 0) - duration) <= 5)) || synced[0] || data?.[0] || hit
   }
 
   let result
@@ -433,32 +655,62 @@ function roomLeave() {
 }
 
 // ---------- the surface ----------
-document.body.classList.add('ios')
+document.body.classList.add(PLATFORM, 'mobile')
 
 window.polaris = {
-  caps: () => ({ ios: true, canHost: false }),
+  caps: () => ({ mobile: true, ios: !IS_ANDROID, android: IS_ANDROID, canHost: false }),
   win: {
     min: () => Promise.resolve(true),
     max: () => Promise.resolve(true),
     close: () => Promise.resolve(true)
   },
   app: {
-    info: () => Promise.resolve({ version: VERSION, name: 'Polaris', port: 0, ios: true, dataDir: 'local' }),
+    info: () => Promise.resolve({ version: VERSION, name: 'Track', port: 0, ios: !IS_ANDROID, android: IS_ANDROID, platform: PLATFORM, dataDir: 'local' }),
     openExternal: () => Promise.resolve(true)
   },
   settings: {
-    get: () => Promise.resolve({ ...DEFAULT_SETTINGS, ...lsGet(LS_SET, {}) }),
+    // pro has no real entitlement on mobile (it was a seeded mock) — always
+    // report it off so no "Pro is active" state survives from old installs
+    get: () => Promise.resolve({ ...DEFAULT_SETTINGS, ...lsGet(LS_SET, {}), pro: false }),
     set: (patch) => { lsSet(LS_SET, { ...lsGet(LS_SET, {}), ...(patch || {}) }); return Promise.resolve(true) }
   },
   library: {
-    get: () => Promise.resolve(lsGet(LS_LIB, { liked: [], playlists: [], history: [], recentSearches: [] })),
-    set: (data) => { lsSet(LS_LIB, data); return Promise.resolve(true) }
+    // recent searches live in their own key — a cloud library pull (whole-
+    // object replace) can never wipe them, and they survive WebView reloads
+    // via the native Preferences write-through
+    get: () => {
+      const lib = lsGet(LS_LIB, { liked: [], playlists: [], history: [] })
+      return Promise.resolve({ ...lib, recentSearches: lsGet(LS_RECENT, lib.recentSearches || []) })
+    },
+    set: (data) => {
+      const recents = Array.isArray(data?.recentSearches) ? data.recentSearches : undefined
+      if (recents) lsSet(LS_RECENT, recents)
+      const { recentSearches, ...rest } = data || {}
+      lsSet(LS_LIB, { ...lsGet(LS_LIB, {}), ...rest })
+      return Promise.resolve(true)
+    }
   },
   search,
+  searchAlbums,
   artistPage,
+  albumPage,
+  albumPreheat,
   resolve,
+  related,
+  cancelSearch,
   lyrics: (title, artist, album, duration) => getLyrics(title, artist, album, duration),
   setupYtdlp: () => Promise.resolve({ ok: true, installed: true }),
+  sync: {
+    status: () => Promise.resolve(syncStatus()),
+    login: syncLogin,
+    register: syncRegister,
+    logout: syncLogout,
+    refresh: () => syncRefresh(),
+    state: syncState,
+    command: syncCommand,
+    transfer: syncTransfer,
+    api: syncApi
+  },
   rpc: {
     setEnabled: () => Promise.resolve(true),
     activity: () => Promise.resolve(true),
@@ -488,3 +740,8 @@ window.polaris = {
   onEvent,
   offEvent: (name, cb) => listeners.get(name)?.delete(cb)
 }
+
+// restore the token pair, refresh, and join the sync hub — the renderer
+// expects window.polaris.sync.status() to exist and resolve at boot
+syncBoot()
+

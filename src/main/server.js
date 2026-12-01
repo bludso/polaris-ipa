@@ -8,6 +8,32 @@ let server = null
 let port = 0
 const clients = new Set()
 
+// media endpoints proxy to the Polaris cloud backend — the LAN server never
+// runs local yt-dlp for search/resolve, by design (songs-only, no fallback)
+const CLOUD_BASE = 'https://92-6-59-218.nip.io'
+
+async function cloudPost(p, body) {
+  let res
+  try {
+    res = await fetch(CLOUD_BASE + p, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+  } catch (err) {
+    const e = new Error(`cloud unreachable (${CLOUD_BASE}): ${err?.message || err}`)
+    e.status = 502
+    throw e
+  }
+  const json = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const e = new Error(json.error ? `HTTP ${res.status}: ${json.error}` : `HTTP ${res.status} ${res.statusText}`)
+    e.status = res.status
+    throw e
+  }
+  return json
+}
+
 // room state on this host
 const rooms = new Map() // code -> { host: true, code, name, members: [], queue: [], current: null, playing, position }
 let myRoom = null // this app's current room (host side or joined side)
@@ -99,9 +125,56 @@ function startServer(usePort) {
     const q = String(req.body?.query || '').slice(0, 200)
     if (!q) return res.status(400).json({ error: 'no query' })
     try {
-      const ytdlp = require('./ytdlp')
-      const tracks = await ytdlp.search(q, req.body?.source || 'youtube', Math.min(Number(req.body?.limit) || 10, 20))
-      res.json({ tracks })
+      const j = await cloudPost('/v1/search', { query: q, source: req.body?.source || 'youtube', limit: Math.min(Number(req.body?.limit) || 10, 20), songsOnly: true })
+      res.json({ tracks: j.tracks || [] })
+    } catch (e) {
+      res.status(e.status || 502).json({ error: e.message })
+    }
+  })
+
+  app.post('/v1/search', async (req, res) => {
+    if (!authorized(req, res)) return
+    const q = String(req.body?.query || '').trim().slice(0, 200)
+    if (!q) return res.status(400).json({ error: 'no query' })
+    const controller = new AbortController()
+    res.on('close', () => { if (!res.writableEnded) controller.abort() })
+    try {
+      const j = await fetch(CLOUD_BASE + '/v1/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q, source: req.body?.source || 'youtube', limit: Math.min(Number(req.body?.limit) || 15, 20), songsOnly: req.body?.songsOnly !== false }),
+        signal: controller.signal
+      }).then(async (r) => ({ r, j: await r.json().catch(() => ({})) }))
+      if (!j.r.ok) return res.status(j.r.status).json({ error: j.j.error || j.r.statusText })
+      res.json({ tracks: j.j.tracks || [] })
+    } catch (e) {
+      if (!res.headersSent) res.status(e.name === 'AbortError' ? 499 : 502).json({ error: e.message })
+    }
+  })
+
+  app.post('/v1/resolve', async (req, res) => {
+    if (!authorized(req, res)) return
+    const id = String(req.body?.id || '').slice(0, 200)
+    const url = String(req.body?.url || '').slice(0, 2000)
+    if (!id && !url) return res.status(400).json({ error: 'nothing to resolve' })
+    try {
+      const result = await cloudPost('/v1/resolve', { id, url, fresh: !!req.body?.fresh })
+      if (id) cacheStream(id, result.url)
+      res.json(result)
+    } catch (e) {
+      res.status(e.status || 502).json({ error: e.message })
+    }
+  })
+
+  app.post('/v1/lyrics', async (req, res) => {
+    if (!authorized(req, res)) return
+    const title = String(req.body?.title || '').trim().slice(0, 300)
+    const artist = String(req.body?.artist || '').trim().slice(0, 300)
+    if (!title) return res.status(400).json({ error: 'no title' })
+    try {
+      const lyrics = require('./lyrics')
+      const result = await lyrics.get(title, artist, String(req.body?.album || '').slice(0, 300), Number(req.body?.duration) || 0, '')
+      res.json(result)
     } catch (e) {
       res.status(502).json({ error: e.message })
     }
@@ -131,7 +204,12 @@ function startServer(usePort) {
   server = http.createServer(app)
   const wss = new WebSocketServer({ server })
 
-  wss.on('connection', (ws) => {
+  // Polaris Connect: REST auth/account API + /sync websocket branch
+  require('./accountApi').attach(app)
+  require('./syncHub').attachSync(wss)
+
+  wss.on('connection', (ws, req) => {
+    if (req && String(req.url || '').startsWith('/sync')) return // syncHub owns these
     clients.add(ws)
     ws.on('message', (raw) => {
       let msg
@@ -236,7 +314,7 @@ function serverClients() {
 async function hostRoom(name) {
   if (myRoom) return { ...myRoom, ips: getLocalIPs(), port }
   const code = makeCode()
-  const room = { code, name: name || 'Polaris room', members: [], queue: [], current: null, playing: false, position: 0, host: true }
+  const room = { code, name: name || 'Track room', members: [], queue: [], current: null, playing: false, position: 0, host: true }
   rooms.set(code, room)
   myRoom = room
   return { code, ips: getLocalIPs(), port }

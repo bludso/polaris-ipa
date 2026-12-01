@@ -1,18 +1,21 @@
 {
-  "name": "polaris-ios",
-  "version": "0.5.7",
-  "description": "Polaris for iPhone — the full app adapted to iOS via Capacitor",
+  "name": "polaris-mobile",
+  "version": "0.12.7",
+  "description": "Track — the full app adapted for Android and iOS via Capacitor",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "cap:sync": "vite build && npx cap sync",
+    "android": "vite build && npx cap sync android && npx cap open android",
+    "apk": "vite build && npx cap sync android && cd android && gradlew assembleRelease",
     "ios": "vite build && npx cap sync ios && npx cap open ios"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
     "@capacitor/core": "^6.2.0",
     "@capacitor/ios": "^6.2.0",
+    "@capacitor/preferences": "^6.0.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

@@ -1,0 +1,78 @@
+{
+  "expo": {
+    "name": "Polaris",
+    "slug": "polaris-native",
+    "version": "0.7.0",
+    "scheme": "polaris",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0d0a12",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.polaris.music",
+      "infoPlist": {
+        "NSAllowsLocalNetworking": true,
+        "NSLocalNetworkUsageDescription": "Polaris connects to your Polaris music host on your local network.",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
+    },
+    "android": {
+      "package": "com.polaris.music",
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "backgroundColor": "#17121f",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-audio",
+        {
+          "enableBackgroundPlayback": true,
+          "enableBackgroundRecording": false,
+          "recordAudioAndroid": false,
+          "microphonePermission": false
+        }
+      ],
+      "expo-secure-store",
+      "expo-image",
+      "expo-font",
+      "expo-asset",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
+      "expo-sqlite",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain",
+          "backgroundColor": "#0d0a12"
+        }
+      ]
+    ],
+    "extra": {
+      "polarisApiUrl": "https://92-6-59-218.nip.io"
+    },
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

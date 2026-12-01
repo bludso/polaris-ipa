@@ -1,0 +1,79 @@
+name: Native iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: native/package-lock.json
+
+      - name: Install native dependencies
+        working-directory: native
+        run: npm ci
+
+      - name: Generate iOS project
+        working-directory: native
+        run: CI=1 npx expo prebuild --platform ios --no-install
+
+      - name: Install CocoaPods dependencies
+        working-directory: native/ios
+        run: pod install
+
+      - name: Build simulator app
+        working-directory: native/ios
+        run: |
+          xcodebuild -workspace Polaris.xcworkspace \
+            -scheme Polaris \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -derivedDataPath build-simulator \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Build unsigned device archive
+        working-directory: native/ios
+        run: |
+          xcodebuild -workspace Polaris.xcworkspace \
+            -scheme Polaris \
+            -configuration Release \
+            -sdk iphonesos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Polaris.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Package unsigned IPA and simulator app
+        run: |
+          DEVICE_APP="$(find native/ios/build/Polaris.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)"
+          SIMULATOR_APP="$(find native/ios/build-simulator/Build/Products/Release-iphonesimulator -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$DEVICE_APP"
+          test -n "$SIMULATOR_APP"
+          mkdir -p native/ios/build/Payload
+          cp -R "$DEVICE_APP" native/ios/build/Payload/
+          (cd native/ios/build && zip -qry Polaris-native-unsigned.ipa Payload)
+          (cd "$(dirname "$SIMULATOR_APP")" && zip -qry "$GITHUB_WORKSPACE/native/ios/build/Polaris-native-simulator.zip" "$(basename "$SIMULATOR_APP")")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: polaris-native-ios
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            native/ios/build/Polaris-native-unsigned.ipa
+            native/ios/build/Polaris-native-simulator.zip

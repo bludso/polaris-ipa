@@ -44,4 +44,9 @@ export const Thumb = (p) => <S {...p}><path d="M7 11V7l11 5-11 5z" /><path d="M4
 export const Pin = (p) => <S {...p}><path d="M12 2a5 5 0 0 0-5 5c0 3.5 5 11 5 11s5-7.5 5-11a5 5 0 0 0-5-5z" /><circle cx="12" cy="7" r="2" /></S>
 export const PiP = (p) => <S {...p}><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" strokeWidth="2" /><rect x="9" y="10" width="9" height="6" rx="1" fill="currentColor" /></S>
 export const Menu = (p) => <S {...p}><path d="M5 7h14M5 12h14M5 17h14" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></S>
+export const Cast = (p) => <S {...p}><path d="M3 5h18v14H3z" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M6 17a4 4 0 0 1 4 4M6 13.5A7.5 7.5 0 0 1 13.5 21M6 10a11 11 0 0 1 11 11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></S>
+export const Monitor = (p) => <S {...p}><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M9 20h6M12 16v4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></S>
+export const Phone = (p) => <S {...p}><rect x="7" y="2.5" width="10" height="19" rx="2.5" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M11 18.5h2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></S>
 export const Dot = (p) => <S {...p}><circle cx="12" cy="12" r="6" fill="currentColor" /></S>
+export const More = (p) => <S {...p}><circle cx="12" cy="5" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="12" cy="19" r="1.7" /></S>
+export const Sort = (p) => <S {...p}><path d="M8 5v12M4 13l4 4 4-4M16 19V7m0 0l-4 4m4-4 4 4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></S>

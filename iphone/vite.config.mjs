@@ -5,11 +5,9 @@ import path from 'path'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-// builds the DESKTOP renderer (src/renderer) with the iOS shim injected —
-// the whole app, not the remote. root is the project root so app.jsx and
-// its component/style imports resolve unchanged.
+// Builds the full desktop renderer with the mobile shim injected.
 export default defineConfig({
-  root: path.resolve(__dirname, '..'),
+  root: __dirname,
   base: './',
   plugins: [react()],
   build: {

@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react'
-import { useApp, fmtTime } from '../app'
+import { useApp } from '../app'
 import * as I from './icons'
 
 export default function ArtistView({ artist }) {
-  const { setView, playFromSearch, addToQueue, preheat, notify } = useApp()
+  const { setView, playFromSearch, preheat, notify, openTrackMenu, openAlbum } = useApp()
   const [page, setPage] = useState(null)
   const [loading, setLoading] = useState(true)
 
@@ -15,22 +15,47 @@ export default function ArtistView({ artist }) {
       .catch((e) => {
         if (dead) return
         setLoading(false)
-        setPage({ albums: [], singles: [] })
+        setPage((p) => p || { albums: [], singles: [] })
         notify('artist page failed: ' + e.message)
       })
-    return () => { dead = true }
+    // background refreshes of a stale cache entry land here
+    const off = window.polaris.onEvent('artist:update', (payload) => {
+      if (!dead && payload?.name === artist.name.trim().toLowerCase() && payload.page) {
+        setPage(payload.page)
+        setLoading(false)
+      }
+    })
+    return () => { dead = true; off() }
   }, [artist.name])
 
   const albums = page?.albums || []
   const singles = page?.singles || []
 
   const playAlbum = async (a) => {
+    // structured play: the real tracklist first, full-album video as last resort
+    try {
+      const ap = await window.polaris.albumPage(a.id, a.title, artist.name)
+      const playable = ap.tracks.filter((t) => t.url)
+      if (playable.length) return playFromSearch(playable[0], playable)
+    } catch {}
     try {
       const r = await window.polaris.search(`${a.title} ${artist.name}`, 'youtube', 1)
       if (r.length) playFromSearch(r[0], r)
       else notify('nothing playable came back for this album')
     } catch {
       notify('album play failed')
+    }
+  }
+
+  const playSingle = async (t) => {
+    const playable = singles.filter((s) => s.url)
+    if (t.url) return playFromSearch(t, playable)
+    try {
+      const r = await window.polaris.search(`${t.title} ${artist.name}`, 'youtube', 1)
+      if (r.length) playFromSearch(r[0], r)
+      else notify('nothing playable came back for that one')
+    } catch {
+      notify('play failed')
     }
   }
 
@@ -49,7 +74,7 @@ export default function ArtistView({ artist }) {
         </div>
       </div>
 
-      {loading && <div className="dim pad">digging through the catalog…</div>}
+      {loading && !page && <div className="dim pad">digging through the catalog…</div>}
 
       {!loading && albums.length === 0 && singles.length === 0 && (
         <div className="dim pad">nothing came back for this artist</div>
@@ -60,9 +85,11 @@ export default function ArtistView({ artist }) {
           <div className="section-head">
             <h2>Albums</h2>
           </div>
-          <div className="card-row">
+          <div className="h-row">
             {albums.map((a) => (
-              <div className="card" key={a.id || a.title} onClick={() => playAlbum(a)}>
+              <div className="card h-card" key={a.id || a.title}
+                onMouseEnter={() => window.polaris.albumPreheat?.(a.id, a.title, artist.name)}
+                onClick={() => openAlbum(a)}>
                 <div className="card-art pl-art">
                   {a.thumb ? <img src={a.thumb} alt="" onError={(e) => { e.target.style.display = 'none' }} /> : <I.Library size={30} />}
                   <button className="card-play" title="Play album"
@@ -71,7 +98,7 @@ export default function ArtistView({ artist }) {
                   </button>
                 </div>
                 <div className="card-title">{a.title}</div>
-                <div className="card-sub">Album</div>
+                <div className="card-sub">{a.explicit ? <span className="explicit">E</span> : null}{a.explicit ? ' • ' : ''}{a.year || 'Album'}</div>
               </div>
             ))}
           </div>
@@ -82,21 +109,23 @@ export default function ArtistView({ artist }) {
         <section className="artist-section">
           <div className="section-head">
             <h2>Singles</h2>
-            {singles.length > 0 && (
-              <button className="create-btn" onClick={() => playFromSearch(singles[0], singles)}>Play all</button>
-            )}
+            <button className="create-btn" onClick={() => { const playable = singles.filter((s) => s.url); playable.length ? playFromSearch(playable[0], playable) : notify('nothing playable here') }}>Play all</button>
           </div>
-          <div className="track-list">
+          <div className="h-row">
             {singles.map((t) => (
-              <div className="track-row" key={t.id} onMouseEnter={() => preheat(t)} onDoubleClick={() => playFromSearch(t, singles)}>
-                <img src={t.thumb || ''} alt="" className="r-thumb" onError={(e) => { e.target.style.visibility = 'hidden' }} />
-                <div className="r-meta">
-                  <div className="r-title">{t.title} {t.explicit ? <span className="explicit">E</span> : null}</div>
-                  <div className="r-artist">{t.artist}</div>
+              <div className="card h-card" key={t.id}
+                onMouseEnter={() => preheat(t)}
+                onClick={() => playSingle(t)}
+                onContextMenu={(e) => { e.preventDefault(); openTrackMenu(t, e.clientX, e.clientY) }}>
+                <div className="card-art pl-art">
+                  {t.thumb ? <img src={t.thumb} alt="" onError={(e) => { e.target.style.display = 'none' }} /> : <I.Library size={30} />}
+                  <button className="card-play" title="Play"
+                    onClick={(e) => { e.stopPropagation(); playFromSearch(t, singles) }}>
+                    <I.Play size={16} />
+                  </button>
                 </div>
-                <span className="r-dur">{t.duration || fmtTime(t.seconds)}</span>
-                <button className="icon-btn" title="Add to queue" onClick={() => addToQueue(t)}><I.Plus size={15} /></button>
-                <button className="icon-btn" title="Play" onClick={() => playFromSearch(t, singles)}><I.Play size={15} /></button>
+                <div className="card-title">{t.title} {t.explicit ? <span className="explicit">E</span> : null}</div>
+                <div className="card-sub">{t.year ? `Single • ${t.year}` : 'Single'}</div>
               </div>
             ))}
           </div>

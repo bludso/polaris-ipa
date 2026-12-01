@@ -32,15 +32,17 @@ for (const el of [a, b]) {
 // app-level listeners (ended/error) must survive element swaps
 const extra = []
 export function addListener(type, fn) {
-  extra.push({ type, fn })
-  a.addEventListener(type, fn)
-  b.addEventListener(type, fn)
+  const handler = (event) => { if (event.target === audio) fn(event) }
+  extra.push({ type, fn, handler })
+  a.addEventListener(type, handler)
+  b.addEventListener(type, handler)
 }
 export function removeListener(type, fn) {
-  a.removeEventListener(type, fn)
-  b.removeEventListener(type, fn)
-  const i = extra.findIndex((x) => x.type === type && x.fn === fn)
-  if (i >= 0) extra.splice(i, 1)
+  const entry = extra.find((x) => x.type === type && x.fn === fn)
+  if (!entry) return
+  a.removeEventListener(type, entry.handler)
+  b.removeEventListener(type, entry.handler)
+  extra.splice(extra.indexOf(entry), 1)
 }
 
 export function subscribe(fn) {
@@ -49,6 +51,9 @@ export function subscribe(fn) {
 }
 export function getTick() {
   return tick
+}
+export function readPlaybackFrame() {
+  return { position: audio.currentTime || 0, duration: audio.duration || 0 }
 }
 
 export function setVolume(v) {
@@ -62,16 +67,105 @@ export function getVolume() {
 
 // resolved stream URLs, cached by track id — replays start instantly
 const urlCache = new Map()
+const resolvePending = new Map()
+const pendingKind = new Map()
+const resolveQueue = []
+const URL_TTL = 90 * 60 * 1000
+const URL_CACHE_LIMIT = 120
+const RESOLVE_CONCURRENCY = 2
+let activeResolves = 0
 
-export async function resolveCached(track) {
-  if (urlCache.has(track.id)) return urlCache.get(track.id)
-  const res = await window.polaris.resolve(track.id, track.url)
-  urlCache.set(track.id, res)
-  if (urlCache.size > 120) urlCache.delete(urlCache.keys().next().value)
-  return res
+function touchUrl(key, value) {
+  urlCache.delete(key)
+  urlCache.set(key, value)
+  if (urlCache.size > URL_CACHE_LIMIT) urlCache.delete(urlCache.keys().next().value)
+}
+
+// two lanes: user taps ('high') take both slots and skip ahead of any
+// queued background work; prefetch/warm-up ('low') runs one at a time and
+// only when nothing user-driven is in flight or queued
+function pumpResolveQueue() {
+  for (let i = 0; i < resolveQueue.length; i++) {
+    const job = resolveQueue[i]
+    const highAhead = job.priority === 'high' ? activeResolves >= RESOLVE_CONCURRENCY : null
+    if (job.priority === 'high') {
+      if (highAhead) break
+    } else {
+      const highQueuedBehind = resolveQueue.some((j, k) => k > i && j.priority === 'high')
+      if (highQueuedBehind || activeResolves > 0) continue
+    }
+    resolveQueue.splice(i, 1)
+    activeResolves++
+    job.run().then(job.resolve, job.reject).finally(() => {
+      activeResolves--
+      pumpResolveQueue()
+    })
+    return
+  }
+}
+
+export function resolveCached(track, { fresh = false, priority = 'low' } = {}) {
+  const kind = priority === 'high' ? 'high' : 'low'
+  const key = track.id || track.url
+  const cached = urlCache.get(key)
+  if (!fresh && cached && cached.expiresAt > Date.now()) {
+    touchUrl(key, cached)
+    return Promise.resolve(cached)
+  }
+  if (cached) urlCache.delete(key)
+  if (resolvePending.has(key)) {
+    if (kind === 'high' && pendingKind.get(key) === 'low') {
+      // a tap landed while the prefetch was chewing — race a fresh high job
+      pendingKind.set(key, 'high')
+    } else {
+      return resolvePending.get(key)
+    }
+  }
+
+  const promise = new Promise((resolve, reject) => {
+    const job = {
+      priority: kind,
+      run: async () => {
+        const res = await window.polaris.resolve(track.id, track.url, fresh, kind)
+        const remoteExpiry = Number(res?.expiresAt) || Infinity
+        const value = { ...res, expiresAt: Math.min(remoteExpiry, Date.now() + URL_TTL) }
+        touchUrl(key, value)
+        return value
+      },
+      resolve,
+      reject
+    }
+    if (kind === 'high') resolveQueue.unshift(job)
+    else resolveQueue.push(job)
+  })
+  resolvePending.set(key, promise)
+  pendingKind.set(key, kind)
+  const cleanup = () => { if (resolvePending.get(key) === promise) { resolvePending.delete(key); pendingKind.delete(key) } }
+  promise.then(cleanup, cleanup)
+  pumpResolveQueue()
+  return promise
+}
+
+export function invalidateCached(track) {
+  if (track?.id) urlCache.delete(track.id)
+  if (track?.url) urlCache.delete(track.url)
+}
+
+// pre-warm guard: true when the track already has a live URL or one in flight
+export function hasCachedUrl(track) {
+  const key = track?.id || track?.url
+  if (!key) return false
+  const c = urlCache.get(key)
+  return !!(c && c.expiresAt > Date.now()) || resolvePending.has(key)
+}
+
+// a stream that died mid-play: drop the cached URL so the retry re-resolves
+export function markStreamFailed(track) {
+  invalidateCached(track)
 }
 
 function waitEvent(el, evt, ms) {
+  if (el.readyState >= 3) return Promise.resolve(true)
   return new Promise((resolve) => {
     const t = setTimeout(() => { el.removeEventListener(evt, done); resolve(false) }, ms)
     const done = () => { clearTimeout(t); el.removeEventListener(evt, done); resolve(true) }
@@ -79,18 +173,64 @@ function waitEvent(el, evt, ms) {
   })
 }
 
+const MEDIA_ERR = {
+  1: 'MEDIA_ERR_ABORTED',
+  2: 'MEDIA_ERR_NETWORK',
+  3: 'MEDIA_ERR_DECODE',
+  4: 'MEDIA_ERR_SRC_NOT_SUPPORTED'
+}
+
+// full diagnostic state of both elements — the standby one is where a bad
+// resolve url dies first, before any swap
+export function snapshotAudioState() {
+  const snap = (el, name) => ({
+    element: name,
+    src: el.src || '',
+    networkState: el.networkState,
+    readyState: el.readyState,
+    errorCode: el.error?.code ?? null,
+    errorName: el.error ? (MEDIA_ERR[el.error.code] || `ERROR_${el.error.code}`) : null,
+    errorMessage: el.error?.message || ''
+  })
+  return { active: snap(audio, 'active'), standby: snap(audio === a ? b : a, 'standby') }
+}
+
+// a stream URL must be absolute http(s) before it touches <audio> — an empty
+// or relative src fails as SRC_NOT_SUPPORTED with no request ever made
+function assertStreamUrl(url, track) {
+  if (!url) {
+    throw new Error(`no stream url for "${track?.title || track?.id || '?'}" — backend returned nothing playable`)
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    throw new Error(`invalid stream url for "${track?.title || track?.id || '?'}": ${String(url).slice(0, 120)}`)
+  }
+  return url
+}
+
 // resolve + load this track onto the standby element; ready=true means swapping is instant
-export async function standbyLoad(track) {
+export async function standbyLoad(track, { fresh = false, priority = 'high' } = {}) {
   const seq = ++loadSeq
-  const res = await resolveCached(track)
-  const url = res?.url || ''
+  const res = await resolveCached(track, { priority, fresh })
+  const url = assertStreamUrl(res?.url, track)
   if (seq !== loadSeq) return { url, res, ready: false, stale: true }
   const el = audio === a ? b : a
-  if (standbyId !== track.id) {
+  if (standbyId !== track.id || el.src !== url) {
     standbyId = track.id
     el.src = url
     el.load()
-    await waitEvent(el, 'canplay', 4000)
+    // the standby element is outside addListener's active-element filter —
+    // a bad stream url dies HERE first and silently, so catch it directly
+    const onStandbyError = () => {
+      const s = snapshotAudioState().standby
+      console.log(`[polaris] standby <audio> error: src=${s.src} networkState=${s.networkState} readyState=${s.readyState} error=${s.errorCode} ${s.errorName}${s.errorMessage ? ` (${s.errorMessage})` : ''}`)
+    }
+    el.addEventListener('error', onStandbyError, { once: true })
+    const ready = await waitEvent(el, 'canplay', 4000)
+    if (!ready || el.error) {
+      const s = snapshotAudioState().standby
+      console.log(`[polaris] standbyLoad failed id=${track.id} src=${s.src} networkState=${s.networkState} readyState=${s.readyState} error=${s.errorCode} ${s.errorName || ''}`.trim())
+    }
+    el.removeEventListener('error', onStandbyError)
   }
   if (seq !== loadSeq) return { url, res, ready: false, stale: true }
   return { url, res, ready: standbyId === track.id && !el.error }
@@ -99,8 +239,11 @@ export async function standbyLoad(track) {
 // swap the loaded standby element in — returns true when the track was preloaded
 export function takeover(trackId) {
   if (standbyId !== trackId) return false
-  const old = a
-  a = a === audio ? b : a
+  const old = audio
+  const next = audio === a ? b : a
+  if (next.error) return false
+  old.pause()
+  a = next
   b = old
   standbyId = null
   audio = a

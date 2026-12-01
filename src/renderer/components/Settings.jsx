@@ -1,8 +1,41 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useApp } from '../app'
+import AccountSettings from './AccountSettings'
+import Connect from './Connect'
+import trackLogo from '../assets/track-logo.png'
 import * as I from './icons'
 
-const SECTIONS = [
+// all 15 themes, grouped for the picker. swatches preview bg/accent/accent-2.
+const THEME_GROUPS = [
+  { name: 'Dark', themes: [
+    { id: 'midnight', label: 'Midnight Purple', swatches: ['#0d0a1a', '#8b5cf6', '#a78bfa'] },
+    { id: 'obsidian', label: 'Obsidian Gold', swatches: ['#080807', '#e8c07a', '#f5d9a8'] },
+    { id: 'cyberpunk', label: 'Cyberpunk Neon', swatches: ['#0a0f14', '#ff2d95', '#00e5ff'] },
+    { id: 'abyssal', label: 'Abyssal Teal', swatches: ['#04121a', '#35e0c8', '#0ea5a0'] },
+    { id: 'velvet', label: 'Velvet Crimson', swatches: ['#150a0d', '#e0445f', '#ff8fa3'] },
+  ]},
+  { name: 'Light', themes: [
+    { id: 'mint', label: 'Mint Breeze', swatches: ['#f4f7f2', '#2fa46e', '#8fd6b0'] },
+    { id: 'solaris', label: 'Solaris Peach', swatches: ['#fdf3e3', '#ff7a4d', '#ffb08a'] },
+    { id: 'glacier', label: 'Glacier Blue', swatches: ['#eef4fa', '#3b82f6', '#93c5fd'] },
+    { id: 'lavender', label: 'Lavender Mist', swatches: ['#f3effa', '#a06cd5', '#c4b5fd'] },
+  ]},
+  { name: 'Audio & Retro', themes: [
+    { id: 'vinyl', label: 'Vinyl Classic', swatches: ['#efe6d5', '#201a14', '#c1502e'] },
+    { id: 'lofi', label: 'Lo-Fi Sunset', swatches: ['#2a1e3f', '#f2a33c', '#d98e8e'] },
+    { id: 'studio', label: 'Studio Monitor', swatches: ['#1b1d20', '#ffb000', '#3ddc84'] },
+    { id: 'cassette', label: '80s Cassette', swatches: ['#e8ddc8', '#0f766e', '#c2540a'] },
+  ]},
+  { name: 'Minimal', themes: [
+    { id: 'oled', label: 'OLED Black', swatches: ['#000000', '#ffffff', '#b8f818'] },
+    { id: 'eink', label: 'E-Ink Paper', swatches: ['#d9d9d4', '#1a1a1a', '#4a4a44'] },
+  ]},
+]
+
+const SECTIONS = [  { group: 'Account', items: [
+    ...(window.polaris.account ? [{ id: 'account', icon: I.Users, label: 'Account' }] : []),
+    { id: 'connect', icon: I.Cast, label: 'Track Connect' },
+  ]},
   { group: 'Player', items: [
     { id: 'playback', icon: I.Play, label: 'Playback' },
     { id: 'shortcuts', icon: I.Queue, label: 'Shortcuts' },
@@ -25,9 +58,9 @@ const SECTIONS = [
   ]},
 ]
 
-export default function Settings() {
-  const { settings, setSettings, notify, liked, playlists, queue } = useApp()
-  const [section, setSection] = useState('playback')
+export default function Settings({ initialSection = 'playback' }) {
+  const { settings, setSettings, notify, liked, playlists, queue, account } = useApp()
+  const [section, setSection] = useState(initialSection)
   const [query, setQuery] = useState('')
   const [appInfo, setAppInfo] = useState(null)
   const [rpcStatus, setRpcStatus] = useState(null)
@@ -41,6 +74,7 @@ export default function Settings() {
   if (!settings) return <div className="dim pad">loading settings…</div>
 
   const patch = (p) => setSettings({ ...settings, ...p })
+  const profileAvatar = account?.avatar || (settings?.profile?.avatar?.startsWith('data:image/') ? settings.profile.avatar : '')
 
   const toggle = (key, val) => {
     const next = typeof val === 'boolean' ? val : !settings[key]
@@ -74,23 +108,26 @@ export default function Settings() {
           </div>
         ))}
         <div className="settings-profile">
-          <div className="avatar-circle">{settings?.profile?.avatar || 'B'}</div>
+          <div className="avatar-circle">{profileAvatar ? <img src={profileAvatar} alt="" /> : (account?.name || settings?.profile?.name || 'G')[0]?.toUpperCase()}</div>
           <div>
-            <div className="pro-name">{settings?.profile?.name || 'bludso'}</div>
-            <div className="dim">{settings?.profile?.handle || '@bludso'}</div>
+            <div className="pro-name">{account?.name || settings?.profile?.name || 'Guest'}</div>
+            <div className="dim">{account?.handle || settings?.profile?.handle || 'sign in with Track Connect'}</div>
           </div>
-          <span className="pro-badge">PRO</span>
+          {settings?.pro && <span className="pro-badge">PRO</span>}
         </div>
       </div>
 
       <div className="settings-main">
         <h1 className="settings-title">{section[0].toUpperCase() + section.slice(1)}</h1>
 
+        {section === 'account' && <AccountSettings />}
+        {section === 'connect' && <Connect />}
+
         {section === 'playback' && (
           <>
             <p className="settings-sub">Queue behavior, click actions and audio output.</p>
             <div className="settings-card">
-              <Row label="Autoplay similar tracks" desc="Automatically add similar songs when your queue ends.">
+              <Row label="Autoplay similar tracks" desc="Keeps the queue topped up with similar songs from YouTube Music radio as you play.">
                 <Toggle on={settings?.autoplaySimilar} onClick={() => toggle('autoplaySimilar')} />
               </Row>
               <Row label="Double-click on track" desc="Choose what happens when you double-click a song card.">
@@ -122,19 +159,48 @@ export default function Settings() {
         )}
 
         {section === 'appearance' && (
-          <div className="settings-card">
-            <Row label="Theme" desc="Polaris only ships dark. It is a night animal.">
-              <Segmented value="dark" options={[{ id: 'dark', label: 'Dark' }]} onChange={() => {}} />
-            </Row>
-            <Row label="Blurred background" desc="Blur album art behind the lyrics view.">
-              <Toggle on={settings?.appearance?.blurBackground} onClick={() => patch({ appearance: { ...settings.appearance, blurBackground: !settings.appearance.blurBackground } })} />
-            </Row>
-          </div>
+          <>
+            <p className="settings-sub">Pick a look. It syncs to the cloud and follows you across devices.</p>
+            <div className="settings-card">
+              {THEME_GROUPS.map((g) => (
+                <div key={g.name} className="theme-group">
+                  <div className="theme-group-title">{g.name}</div>
+                  <div className="theme-grid">
+                    {g.themes.map((t) => {
+                      const active = (settings?.appearance?.themeId || '') === t.id
+                      return (
+                        <button
+                          key={t.id}
+                          className={`theme-card ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            const themeId = active ? '' : t.id
+                            patch({ appearance: { ...(settings.appearance || {}), themeId } })
+                            // best-effort cloud sync — signed-out devices just keep it local
+                            window.polaris.sync.api('PUT', '/me/settings', { settings: { appearance: { themeId } } }).catch(() => {})
+                          }}
+                        >
+                          <span className="theme-swatches">
+                            {t.swatches.map((c) => <span key={c} className="theme-swatch" style={{ background: c }} />)}
+                          </span>
+                          <span className="theme-name">{t.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="settings-card">
+              <Row label="Blurred background" desc="Blur album art behind the lyrics view.">
+                <Toggle on={settings?.appearance?.blurBackground} onClick={() => patch({ appearance: { ...settings.appearance, blurBackground: !settings.appearance.blurBackground } })} />
+              </Row>
+            </div>
+          </>
         )}
 
         {section === 'overlay' && (
           <div className="settings-card">
-            <Row label="Mini overlay" desc="A small always-on-top player when Polaris loses focus.">
+            <Row label="Mini overlay" desc="A small always-on-top player when Track loses focus.">
               <Toggle on={settings?.overlay?.enabled} onClick={() => patch({ overlay: { ...settings.overlay, enabled: !settings.overlay.enabled } })} />
             </Row>
             <Row label="Position" desc="Where the mini player docks.">
@@ -172,7 +238,7 @@ export default function Settings() {
                 setRpcStatus(await window.polaris.rpc.status())
               }} />
             </Row>
-            <Row label="Application ID" desc="Your Discord application id — create one at discord.com/developers/applications. Empty uses the built-in Polaris app.">
+            <Row label="Application ID" desc="Your Discord application id — create one at discord.com/developers/applications. Empty uses the built-in Track app.">
               <input
                 className="settings-input"
                 value={settings?.integrations?.discordClientId || ''}
@@ -182,6 +248,15 @@ export default function Settings() {
                   await window.polaris.rpc.setEnabled(!!settings.integrations.discordRpc)
                   setRpcStatus(await window.polaris.rpc.status())
                 }}
+              />
+            </Row>
+            <Row label="Bot token" desc="Optional — uploads cover art to your Discord app's assets so the artwork actually shows on desktop. Stays on this machine, never sent to Track servers.">
+              <input
+                className="settings-input"
+                type="password"
+                value={settings?.integrations?.discordBotToken || ''}
+                placeholder="Paste the app's bot token"
+                onChange={(e) => patch({ integrations: { ...settings.integrations, discordBotToken: e.target.value.trim() } })}
               />
             </Row>
             <Row label="Connection" desc={rpcStatus?.connected ? 'Discord sees you. Good.' : 'Not connected — Discord desktop must be running. Set your own client id above if you have one.'}>
@@ -203,8 +278,8 @@ export default function Settings() {
 
         {section === 'about' && (
           <div className="settings-card">
-            <Row label="Polaris" desc={`version ${appInfo?.version || '0.1.0'} — built on the bench`}>
-              <span className="snow"><I.Snowflake size={18} /></span>
+            <Row label="Track" desc={`version ${appInfo?.version || '0.1.0'} — built on the bench`}>
+              <img className="t-logo" src={trackLogo} alt="" />
             </Row>
             <Row label="Pro plan" desc="Active forever. No caps on liked tracks, playlists, or rooms.">
               <span className="pro-badge">PRO</span>

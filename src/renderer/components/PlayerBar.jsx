@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { useApp, useAudioTick, fmtTime } from '../app'
+import { createPortal } from 'react-dom'
+import { useApp } from '../app'
+import { PlaybackSeek } from './PlaybackUI'
 import * as I from './icons'
 
 const pipCanvas = document.createElement('canvas')
@@ -59,21 +61,30 @@ export default function PlayerBar() {
   const {
     current, playing, resolving, volume, volFlash, shuffle, repeat,
     togglePlay, playNext, playPrev, seek, changeVolume, toggleLike,
-    setShuffle, setRepeat, liked, setQueueOpen, setLyricsOpen, setView,
-    room, openArtist, openSidebar
+    setShuffle, setRepeat, liked, toggleQueue, toggleLyrics, queueOpen, lyricsOpen,
+    room, openArtist,
+    syncConnected, syncDevices, transferDevice
   } = useApp()
-  const { position, duration } = useAudioTick()
 
   const isLiked = current && liked.some((t) => t.id === current.id)
-  const barRef = useRef(null)
   const [volOpen, setVolOpen] = useState(false)
+  const [volPos, setVolPos] = useState({ left: 0, bottom: 90 })
+  const volBtnRef = useRef(null)
   const flashTimer = useRef(null)
   const closeTimer = useRef(null)
   const hoverRef = useRef(false)
+  const [castOpen, setCastOpen] = useState(false)
+  const castRef = useRef(null)
+
+  const positionHud = () => {
+    const r = volBtnRef.current?.getBoundingClientRect()
+    if (r) setVolPos({ left: r.left + r.width / 2, bottom: window.innerHeight - r.top + 8 })
+  }
 
   const openVol = () => {
     hoverRef.current = true
     clearTimeout(closeTimer.current)
+    positionHud()
     setVolOpen(true)
   }
   const closeVol = () => {
@@ -81,6 +92,17 @@ export default function PlayerBar() {
     clearTimeout(closeTimer.current)
     closeTimer.current = setTimeout(() => { if (!hoverRef.current) setVolOpen(false) }, 300)
   }
+
+  useEffect(() => {
+    if (!castOpen) return
+    const close = (e) => {
+      if (castRef.current?.contains(e.target)) return
+      if (e.target.closest('.cast-pop')) return
+      setCastOpen(false)
+    }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [castOpen])
 
   useEffect(() => {
     const t = (e) => togglePlay()
@@ -97,11 +119,12 @@ export default function PlayerBar() {
     return () => clearTimeout(flashTimer.current)
   }, [volFlash])
 
-  const seekFromEvent = (e) => {
-    const rect = barRef.current.getBoundingClientRect()
-    const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
-    seek(pct * (duration || 0))
-  }
+  useEffect(() => {
+    if (!volOpen) return
+    const reposition = () => positionHud()
+    window.addEventListener('resize', reposition)
+    return () => window.removeEventListener('resize', reposition)
+  }, [volOpen])
 
   const volPct = Math.round(volume * 100)
 
@@ -116,9 +139,9 @@ export default function PlayerBar() {
   }
 
   return (
-    <footer className="playerbar">
+    <>
+      <footer className={`playerbar ${lyricsOpen ? 'lyrics-open' : ''}`}>
       <div className="pb-left">
-        <button className="icon-btn" onClick={() => setView('settings')} title="Settings"><I.Gear size={16} /></button>
         {current ? (
           <>
             <img className="pb-thumb" src={current.thumb || ''} alt="" onError={(e) => { e.target.style.visibility = 'hidden' }} />
@@ -153,47 +176,71 @@ export default function PlayerBar() {
           </button>
           <button className="icon-btn" onClick={() => playNext(false)} title="Next"><I.Next size={22} /></button>
         </div>
-        <div className="pb-seek">
-          <span className="t">{fmtTime(position)}</span>
-          <div className="seek-bar" ref={barRef} onClick={seekFromEvent}>
-            <div className="seek-fill" style={{ width: `${duration ? (position / duration) * 100 : 0}%` }} />
-            <div className="seek-knob" style={{ left: `${duration ? (position / duration) * 100 : 0}%` }} />
-          </div>
-          <span className="t">{fmtTime(duration)}</span>
-        </div>
+        <PlaybackSeek onSeek={seek} fallbackDuration={Number(current?.seconds || current?.duration) || 0} />
       </div>
 
       <div className="pb-right">
-        <button className={`icon-btn ${shuffle ? 'on' : ''}`} onClick={() => setShuffle(!shuffle)} title="Shuffle"><I.Shuffle size={16} /></button>
-        <button className={`icon-btn ${repeat !== 'off' ? 'on' : ''}`} onClick={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} title="Repeat">
+        <button className="icon-btn hide-mobile" onClick={() => setShuffle(!shuffle)} title="Shuffle"><I.Shuffle size={16} /></button>
+        <button className={`icon-btn hide-mobile ${repeat !== 'off' ? 'on' : ''}`} onClick={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} title="Repeat">
           {repeat === 'one' ? <I.RepeatOne size={16} /> : <I.Repeat size={16} />}
         </button>
-        <button className="icon-btn" onClick={() => setLyricsOpen(true)} title="Lyrics"><I.Lyrics size={16} /></button>
-        <button className="icon-btn" onClick={() => setQueueOpen(true)} title="Queue"><I.Queue size={16} /></button>
-        <div className="vol-wrap" onMouseEnter={openVol} onMouseLeave={closeVol}>
-          <button className="icon-btn" onClick={() => setVolOpen((o) => !o)} title="Volume">
+        <button className={`icon-btn hide-mobile ${lyricsOpen ? 'on' : ''}`} onClick={toggleLyrics} title="Lyrics"><I.Lyrics size={16} /></button>
+        <button className={`icon-btn ${queueOpen ? 'on' : ''}`} onClick={toggleQueue} title="Queue"><I.Queue size={16} /></button>
+        <div className="vol-wrap hide-mobile" onMouseEnter={openVol} onMouseLeave={closeVol}>
+          <button ref={volBtnRef} className="icon-btn" onClick={openVol} title="Volume">
             {volume === 0 ? <I.VolumeMute size={16} /> : <I.Volume size={16} />}
           </button>
-          {volOpen && (
-            <div className="vol-hud">
-              <div className="vol-card">
-                <I.Volume size={18} />
-                <div className="vol-pct">{volPct}%</div>
-                <div className="vol-slider"
-                  onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); volFromEvent(e) }}
-                  onPointerMove={dragVol}>
-                  <div className="vol-fill" style={{ height: `${volPct}%` }} />
-                </div>
+        </div>
+        <button className={`icon-btn hide-mobile ${castOpen ? 'on' : ''}`} ref={castRef} onClick={() => setCastOpen((o) => !o)} title="Devices">
+          <I.Cast size={16} />
+        </button>
+        <button className="icon-btn hide-mobile" onClick={() => togglePiP(current)} title="Picture in picture"><I.PiP size={16} /></button>
+      </div>
+      </footer>
+      {castOpen && createPortal(
+        <div className="cast-pop" style={{ right: 16, bottom: 92 }} onClick={(e) => e.stopPropagation()}>
+          <div className="cast-head">
+            <div className="cast-title">Track Connect</div>
+            <div className="dim small">{syncConnected ? 'your devices' : 'not signed in'}</div>
+          </div>
+          {(syncDevices || []).map((d) => (
+            <div key={d.id} className={`cast-device ${d.isActive ? 'active' : ''}`}>
+              <span className="cast-device-icon">{d.type === 'mobile' ? <I.Phone size={15} /> : <I.Monitor size={15} />}</span>
+              <div className="cast-device-meta">
+                <div>{d.name}</div>
+                <div className="dim small">{d.isActive ? 'active output' : 'standby'}</div>
               </div>
-              <button className="vol-mute" onClick={() => changeVolume(volume > 0 ? 0 : 0.8)} title="Mute">
-                {volume === 0 ? <I.VolumeMute size={14} /> : <I.Volume size={14} />}
-              </button>
+              {!d.isActive && (
+                <button className="cast-transfer" onClick={() => { transferDevice(d.id); setCastOpen(false) }}>Play here</button>
+              )}
+            </div>
+          ))}
+          {syncDevices.length <= 1 && (
+            <div className="dim small cast-empty">
+              {syncConnected ? 'No other devices online. Sign in on your phone with the same account.' : 'Sign in to a Track account in Settings → Track Connect to sync playback across devices.'}
             </div>
           )}
-        </div>
-        <button className="icon-btn" onClick={() => togglePiP(current)} title="Picture in picture"><I.PiP size={16} /></button>
-        <button className="icon-btn" onClick={openSidebar} title="Menu"><I.Menu size={17} /></button>
-      </div>
-    </footer>
+        </div>,
+        document.body
+      )}
+      {volOpen && createPortal(
+        <div className="vol-hud" style={{ left: volPos.left, bottom: volPos.bottom }}
+          onMouseEnter={openVol} onMouseLeave={closeVol}>
+          <div className="vol-card">
+            <I.Volume size={18} />
+            <div className="vol-pct">{volPct}%</div>
+            <div className="vol-slider"
+              onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); volFromEvent(e) }}
+              onPointerMove={dragVol}>
+              <div className="vol-fill" style={{ height: `${volPct}%` }} />
+            </div>
+          </div>
+          <button className="vol-mute" onClick={() => changeVolume(volume > 0 ? 0 : 0.8)} title="Mute">
+            {volume === 0 ? <I.VolumeMute size={14} /> : <I.Volume size={14} />}
+          </button>
+        </div>,
+        document.body
+      )}
+    </>
   )
 }

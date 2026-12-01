@@ -1,0 +1,17 @@
+{
+  "name": "polaris-backend",
+  "version": "0.12.7",
+  "private": true,
+  "description": "Polaris cloud backend — accounts, cross-device data sync, device hub, and music API",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "smoke": "node smoke.js"
+  },
+  "dependencies": {
+    "express": "^4.21.1",
+    "jsonwebtoken": "^9.0.3",
+    "sql.js": "^1.17.0",
+    "ws": "^8.18.0"
+  }
+}

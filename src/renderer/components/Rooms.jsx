@@ -15,14 +15,14 @@ export default function Rooms() {
   useEffect(() => {
     const caps = window.polaris.caps?.()
     if (caps?.canHost === false) { setCanHost(false); setTab('join') }
-    window.polaris.settings.get().then((s) => setName(s?.profile?.name || 'bludso')).catch(() => {})
+    window.polaris.settings.get().then((s) => setName(s?.profile?.name || 'Guest')).catch(() => {})
     window.polaris.tunnel.status().then(setTunnel).catch(() => {})
     const off = window.polaris.onEvent('tunnel:update', setTunnel)
     return () => off()
   }, [])
 
   const doHost = async () => {
-    const info = await hostRoom(name || 'bludso')
+    const info = await hostRoom(name || 'Guest')
     notify('room live — share code ' + info.code)
     try {
       const st = await window.polaris.tunnel.start()
@@ -116,9 +116,9 @@ export default function Rooms() {
       {tab === 'host' && canHost && (
         <div className="room-form">
           <label>Display name</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="bludso" />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Guest" />
           <button className="create-btn big" onClick={doHost}><I.Mic size={16} /> Start room</button>
-          <div className="dim small">the room binds to your LAN IP on the Polaris port (shown in the titlebar)</div>
+          <div className="dim small">the room binds to your LAN IP on the Track port (shown in the titlebar)</div>
         </div>
       )}
 

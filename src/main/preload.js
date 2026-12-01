@@ -12,6 +12,14 @@ contextBridge.exposeInMainWorld('polaris', {
     info: () => ipcRenderer.invoke('app:info'),
     openExternal: (url) => ipcRenderer.invoke('shell:open', url)
   },
+  account: {
+    status: () => ipcRenderer.invoke('account:status'),
+    register: (name, password) => ipcRenderer.invoke('account:register', name, password),
+    login: (name, password) => ipcRenderer.invoke('account:login', name, password),
+    logout: () => ipcRenderer.invoke('account:logout'),
+    update: (patch) => ipcRenderer.invoke('account:update', patch),
+    changePassword: (currentPassword, nextPassword) => ipcRenderer.invoke('account:password', currentPassword, nextPassword)
+  },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     set: (patch) => ipcRenderer.invoke('settings:set', patch)
@@ -20,9 +28,15 @@ contextBridge.exposeInMainWorld('polaris', {
     get: () => ipcRenderer.invoke('library:get'),
     set: (data) => ipcRenderer.invoke('library:set', data)
   },
-  search: (query, source, limit) => ipcRenderer.invoke('search', query, source, limit),
+  search: (query, source, limit, requestId) => ipcRenderer.invoke('search', query, source, limit, requestId),
+  searchAlbums: (query, limit) => ipcRenderer.invoke('search:albums', query, limit),
+  cancelSearch: (requestId) => ipcRenderer.invoke('search:cancel', requestId),
   artistPage: (name) => ipcRenderer.invoke('artist:page', name),
-  resolve: (id, url) => ipcRenderer.invoke('resolve', id, url),
+  artistPreheat: (name) => ipcRenderer.invoke('artist:preheat', name),
+  albumPage: (albumId, title, artist) => ipcRenderer.invoke('album:page', albumId, title, artist),
+  albumPreheat: (albumId, title, artist) => ipcRenderer.invoke('album:preheat', albumId, title, artist),
+  related: (id, limit) => ipcRenderer.invoke('related', id, limit),
+  resolve: (id, url, fresh, priority) => ipcRenderer.invoke('resolve', id, url, fresh, priority),
   lyrics: (title, artist, album, duration) => ipcRenderer.invoke('lyrics', title, artist, album, duration),
   setupYtdlp: () => ipcRenderer.invoke('setup:ytdlp'),
   rpc: {
@@ -42,6 +56,16 @@ contextBridge.exposeInMainWorld('polaris', {
     start: () => ipcRenderer.invoke('tunnel:start'),
     stop: () => ipcRenderer.invoke('tunnel:stop'),
     status: () => ipcRenderer.invoke('tunnel:status')
+  },
+  sync: {
+    status: () => ipcRenderer.invoke('sync:status'),
+    login: (username, password) => ipcRenderer.invoke('sync:login', username, password),
+    register: (username, password) => ipcRenderer.invoke('sync:register', username, password),
+    logout: () => ipcRenderer.invoke('sync:logout'),
+    state: (state) => ipcRenderer.invoke('sync:state', state),
+    command: (command) => ipcRenderer.invoke('sync:command', command),
+    transfer: (deviceId, positionMs) => ipcRenderer.invoke('sync:transfer', deviceId, positionMs),
+    api: (method, path, body) => ipcRenderer.invoke('sync:api', method, path, body)
   },
   streamCache: (id, url) => ipcRenderer.invoke('stream:cache', id, url),
   mini: {

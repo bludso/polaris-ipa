@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { useApp, fmtTime } from '../app'
+import React, { useEffect, useRef, useState, useCallback } from 'react'
+import { useApp } from '../app'
 import * as I from './icons'
 
 const SOURCES = [
@@ -8,8 +8,26 @@ const SOURCES = [
   { id: 'soundcloud', label: 'SoundCloud' },
 ]
 
+// songs only — mirrors the backend filter so a non-song can never render,
+// even if an older backend returns one. Remixes, covers, lyric videos and
+// official music videos are songs; vlogs/mixes/compilations/news/speeches
+// are not.
+const NON_SONG_TITLE = /\b(mix(es|ed|ing)?|compilation|playlist|full\s*album|album|vlog|podcast|episode|interview|reaction|tutorial|trailer|teaser|gameplay|let'?s\s*play|livestream|live\s*stream|documentary|movie|film|karaoke|nightcore|slowed|sped\s*up|8d|1\s*hour|10\s*hours|mashup|medley|megamix|mixtape|news|headlines|speech|press\s*conference|presser|statement|address|sermon|lecture|keynote|debate|hearing|testimony|announcement|briefing|monologue|talk\s*show|stand\s*-?\s*up|q\s*&\s*a|town\s*hall|rally|inauguration|swearing\s*-?\s*in|breaking\s*news|coverage|report|conference|summit|panel|discussion|commentary|analysis|explainer)\b/i
+const NON_MUSIC_CHANNEL = /\b(news|broadcast|podcast|press|network|parliament|congress|senate|hearing|cspan|c-span|cnn|bbc|fox|msnbc|sky\s*news|npr|pbs|reuters|ap\s*archive|bloomberg|guardian|telegraph|times\s*radio|talk\s*radio|radio\s*station|live\s*stream|debate|interview|town\s*hall|official\s*channel\s*of)\b/i
+
+// shared with the dedicated mobile search view — one filter, both surfaces
+export const isSong = (t) => {
+  if (!t?.id) return false
+  const s = Number(t.seconds) || 0
+  if (s < 15 || s > 1200) return false
+  if (NON_SONG_TITLE.test(String(t.title || ''))) return false
+  const ch = String(t.channel || '')
+  if (ch && !/topic|vevo/i.test(ch) && NON_MUSIC_CHANNEL.test(ch)) return false
+  return true
+}
+
 export default function SearchOverlay() {
-  const { setSearchOpen, playFromSearch, preheat, addToQueue, library, notify, openArtist } = useApp()
+  const { setSearchOpen, playFromSearch, preheat, addToQueue, library, notify, openArtist, openTrackMenu } = useApp()
   const [q, setQ] = useState('')
   const [source, setSource] = useState('all')
   const [results, setResults] = useState([])
@@ -17,9 +35,23 @@ export default function SearchOverlay() {
   const [recent, setRecent] = useState([])
   const [closing, setClosing] = useState(false)
   const inputRef = useRef(null)
+  const controllerRef = useRef(null)
+  const debounceRef = useRef(null)
+  const requestSeq = useRef(0)
+  const recentRef = useRef(recent)
+  const skipAutoRef = useRef('')
+  recentRef.current = recent
+
+  const cancelPending = useCallback(() => {
+    clearTimeout(debounceRef.current)
+    debounceRef.current = null
+    controllerRef.current?.abort()
+    controllerRef.current = null
+  }, [])
 
   const close = () => {
     if (closing) return
+    cancelPending()
     setClosing(true)
     setTimeout(() => setSearchOpen(false), 180)
   }
@@ -29,32 +61,80 @@ export default function SearchOverlay() {
     inputRef.current?.focus()
     const onOpen = () => inputRef.current?.focus()
     window.addEventListener('polaris:open-search', onOpen)
-    return () => window.removeEventListener('polaris:open-search', onOpen)
-  }, [])
+    return () => {
+      cancelPending()
+      window.removeEventListener('polaris:open-search', onOpen)
+    }
+  }, [cancelPending])
 
-  const saveRecent = (term) => {
-    const next = [term, ...recent.filter((r) => r !== term)].slice(0, 6)
+  const saveRecent = useCallback((term) => {
+    const next = [term, ...recentRef.current.filter((r) => r !== term)].slice(0, 6)
+    recentRef.current = next
     setRecent(next)
     window.polaris.library.get().then((lib) => {
       window.polaris.library.set({ ...lib, recentSearches: next })
     }).catch(() => {})
-  }
+  }, [])
 
-  const runSearch = async (term, src = source) => {
-    if (!term.trim()) { setResults([]); return }
+  const runSearch = useCallback(async (term, src = source) => {
+    cancelPending()
+    const clean = term.trim()
+    if (!clean) { setResults([]); setSearching(false); return }
+    const controller = new AbortController()
+    const requestId = `search-${Date.now()}-${++requestSeq.current}`
+    controllerRef.current = controller
+    controller.signal.addEventListener('abort', () => window.polaris.cancelSearch?.(requestId), { once: true })
     setSearching(true)
-    setQ(term)
     try {
-      const r = await window.polaris.search(term, src, 15)
-      setResults(r)
-      saveRecent(term)
-      if (!r.length) notify('nothing came back for that one')
+      const r = await window.polaris.search(clean, src, 15, requestId)
+      if (controller.signal.aborted) return
+      const songs = (r || []).filter(isSong)
+      setResults(songs)
+      saveRecent(clean)
+      if (!songs.length) notify('no songs came back for that one')
     } catch (e) {
+      if (controller.signal.aborted || e.name === 'AbortError') return
       setResults([])
       notify('search failed: ' + e.message)
     } finally {
-      setSearching(false)
+      if (controllerRef.current === controller) {
+        controllerRef.current = null
+        setSearching(false)
+      }
     }
+  }, [cancelPending, notify, saveRecent, source])
+
+  useEffect(() => {
+    const clean = q.trim()
+    if (!clean) {
+      cancelPending()
+      setSearching(false)
+      return
+    }
+    const key = `${source}:${clean.toLowerCase()}`
+    if (skipAutoRef.current === key) {
+      skipAutoRef.current = ''
+      return
+    }
+    debounceRef.current = setTimeout(() => runSearch(q, source), 250)
+    return () => clearTimeout(debounceRef.current)
+  }, [cancelPending, q, runSearch, source])
+
+  useEffect(() => {
+    let cancelled = false
+    const timers = results.slice(0, 5).map((track, i) => setTimeout(() => {
+      if (!cancelled) preheat(track)
+    }, i * 180))
+    return () => {
+      cancelled = true
+      timers.forEach(clearTimeout)
+    }
+  }, [preheat, results])
+
+  const runNow = (term, src = source) => {
+    const key = `${src}:${term.trim().toLowerCase()}`
+    skipAutoRef.current = key
+    runSearch(term, src)
   }
 
   const doubleClick = (t) => {
@@ -73,16 +153,16 @@ export default function SearchOverlay() {
             ref={inputRef}
             placeholder="Search"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') runSearch(q) }}
+            onChange={(e) => { controllerRef.current?.abort(); controllerRef.current = null; setQ(e.target.value) }}
+            onKeyDown={(e) => { if (e.key === 'Enter') runNow(q) }}
           />
-          {q && <button className="icon-btn" onClick={() => { setQ(''); setResults([]) }}><I.X size={16} /></button>}
+          {q && <button className="icon-btn" onClick={() => { cancelPending(); setQ(''); setResults([]); setSearching(false) }}><I.X size={16} /></button>}
         </div>
 
         <div className="source-pills">
           {SOURCES.map((s) => (
             <button key={s.id} className={`pill ${source === s.id ? 'active' : ''}`}
-              onClick={() => { setSource(s.id); if (q.trim()) runSearch(q, s.id) }}>
+              onClick={() => { setSource(s.id); if (q.trim()) runNow(q, s.id) }}>
               {s.label}
             </button>
           ))}
@@ -95,7 +175,7 @@ export default function SearchOverlay() {
               {recent.length > 0 && <button className="link-btn" onClick={() => { setRecent([]); window.polaris.library.get().then((lib) => window.polaris.library.set({ ...lib, recentSearches: [] })) }}>Clear</button>}
             </div>
             {recent.map((r) => (
-              <div className="recent-row" key={r} onClick={() => runSearch(r)}>
+              <div className="recent-row" key={r} onClick={() => { setQ(r); runNow(r) }}>
                 <I.Clock size={15} /><span>{r}</span>
               </div>
             ))}
@@ -110,12 +190,13 @@ export default function SearchOverlay() {
             {results.map((t, i) => (
               <div className="result-row" key={t.id + i}
                 onMouseEnter={() => preheat(t)}
+                onContextMenu={(e) => { e.preventDefault(); openTrackMenu(t, e.clientX, e.clientY) }}
                 onDoubleClick={() => doubleClick(t)}>
                 <img className="r-thumb" src={t.thumb || ''} alt="" onClick={() => playFromSearch(t, results)} onError={(e) => { e.target.style.visibility = 'hidden' }} />
                 <div className="r-meta" onClick={() => playFromSearch(t, results)}>
                   <div className="r-title">{t.title} {t.explicit ? <span className="explicit">E</span> : null}</div>
                   <div className="r-artist">
-                    <button className="artist-link" title={`Open ${t.artist}`} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
+                    <button className="artist-link" title={`Open ${t.artist}`} onMouseEnter={() => window.polaris.artistPreheat?.(t.artist)} onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
                     <span className="src-tag">{t.source}</span>
                   </div>
                 </div>

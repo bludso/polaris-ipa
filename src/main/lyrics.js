@@ -1,59 +1,156 @@
-// synced lyrics via LRCLIB, plain-text fallbacks via lyrics.ovh and Genius
+// Synced lyrics via LRCLIB (with multi-query & album-fallback matching),
+// plain-text fallbacks via lyrics.ovh and Genius.
+
 const cache = new Map()
+const MAX_CACHE = 200
+
+const LRCLIB_BASES = [
+  'https://lrclib.net',
+  // Add self-hosted or mirror base URLs here if needed (no trailing slash)
+]
+
+const USER_AGENT = 'Track/0.1.0 (desktop music app; +https://github.com/lrclib)'
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+
+// Preserve Unicode letters/numbers (so non-Latin titles/artists work across regions)
+const cleanMeta = (s) =>
+  (s || '')
+    .replace(/\s*[\[(](?:feat\.?|ft\.?|with)\b[^\])]*[\])]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+// Looser variant for fallback search when exact punctuation/subtitles mismatch
+const looseMeta = (s) =>
+  cleanMeta(s)
+    .replace(/\s*[\[(][^)\]]*[\])]\s*/g, ' ')
+    .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+function setCache(key, value) {
+  if (cache.has(key)) cache.delete(key)
+  cache.set(key, value)
+  while (cache.size > MAX_CACHE) {
+    cache.delete(cache.keys().next().value)
+  }
+}
+
+async function fetchJson(url, headers = {}, timeoutMs = 10000) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': USER_AGENT, ...headers },
+    signal: AbortSignal.timeout(timeoutMs)
+  })
+  if (!res.ok) return null
+  return res.json()
+}
+
+function pickBestLrclibHit(hits, duration) {
+  if (!Array.isArray(hits) || hits.length === 0) return null
+
+  const withSynced = hits.filter((d) => typeof d?.syncedLyrics === 'string' && d.syncedLyrics.trim().length > 0)
+  const pool = withSynced.length > 0 ? withSynced : hits
+
+  if (duration && Number.isFinite(duration) && duration > 0) {
+    const scored = [...pool].sort((a, b) => {
+      const da = Math.abs((Number(a?.duration) || 0) - duration)
+      const db = Math.abs((Number(b?.duration) || 0) - duration)
+      return da - db
+    })
+    // Prefer a match within ±6 seconds if available
+    const close = scored.find((d) => Math.abs((Number(d?.duration) || 0) - duration) <= 6)
+    if (close) return close
+    return scored[0]
+  }
+
+  return pool[0]
+}
+
+async function queryLrclib(title, artist, album, duration) {
+  const cleanT = cleanMeta(title)
+  const cleanA = cleanMeta(artist)
+  const cleanAl = cleanMeta(album || '')
+  const looseT = looseMeta(title)
+  const looseA = looseMeta(artist)
+
+  for (const base of LRCLIB_BASES) {
+    let best = null
+
+    // 1. Direct /api/get (with album, then without album — album mismatches often hide syncedLyrics)
+    if (cleanT && cleanA) {
+      const combos = cleanAl
+        ? [
+            { track_name: cleanT, artist_name: cleanA, album_name: cleanAl },
+            { track_name: cleanT, artist_name: cleanA }
+          ]
+        : [{ track_name: cleanT, artist_name: cleanA }]
+
+      for (const params of combos) {
+        const q = new URLSearchParams(params)
+        if (duration && Number.isFinite(duration) && duration > 0) {
+          q.set('duration', String(Math.round(duration)))
+        }
+        const exact = await fetchJson(`${base}/api/get?${q.toString()}`).catch(() => null)
+        if (exact?.syncedLyrics) return exact
+        if (!best && (exact?.syncedLyrics || exact?.plainLyrics)) best = exact
+      }
+    }
+
+    // 2. Structured /api/search queries (exact-ish first, then loose/title-only)
+    const searchQueries = []
+    if (cleanT && cleanA) {
+      searchQueries.push(
+        `track_name=${encodeURIComponent(cleanT)}&artist_name=${encodeURIComponent(cleanA)}${
+          cleanAl ? `&album_name=${encodeURIComponent(cleanAl)}` : ''
+        }`
+      )
+      searchQueries.push(`track_name=${encodeURIComponent(cleanT)}&artist_name=${encodeURIComponent(cleanA)}`)
+    }
+    if (looseT && looseA && (looseT !== cleanT || looseA !== cleanA)) {
+      searchQueries.push(`track_name=${encodeURIComponent(looseT)}&artist_name=${encodeURIComponent(looseA)}`)
+    }
+    if (cleanT) {
+      searchQueries.push(`track_name=${encodeURIComponent(cleanT)}`)
+    }
+    if (looseT && looseT !== cleanT) {
+      searchQueries.push(`q=${encodeURIComponent(`${looseT} ${looseA}`.trim())}`)
+    }
+
+    for (const qs of searchQueries) {
+      const hits = await fetchJson(`${base}/api/search?${qs}`).catch(() => null)
+      const candidate = pickBestLrclibHit(hits, duration)
+      if (candidate?.syncedLyrics) return candidate
+      if (!best && candidate) best = candidate
+    }
+
+    if (best) return best
+  }
+
+  return null
+}
 
 async function get(title, artist, album, duration, geniusToken) {
-  const clean = (s) => (s || '').replace(/\s*\(feat[^)]*\)/i, '').replace(/\s*\[[^\]]*\]/g, '').trim()
-  const t = clean(title)
-  const a = clean(artist)
-  const al = clean(album || '')
-  const key = (t + '|' + a + '|' + al + '|' + (duration || '')).toLowerCase()
-  if (cache.has(key)) return cache.get(key)
+  const rawT = (title || '').trim()
+  const rawA = (artist || '').trim()
+  const rawAl = (album || '').trim()
+  const key = `${rawT}|${rawA}|${rawAl}|${duration || ''}`.toLowerCase()
 
-  const tryJson = async (u) => {
-    const r = await fetch(u, {
-      headers: { 'User-Agent': 'Polaris/0.1.0 (desktop music app)' },
-      signal: AbortSignal.timeout(8000)
-    })
-    if (!r.ok) return null
-    return r.json()
-  }
-
-  const pick = (cand, hits) => {
-    if (!hits?.length) return cand
-    // prefer a synced hit within ±5s of the known duration, else first synced hit
-    const synced = hits.filter((d) => d.syncedLyrics)
-    if (duration) {
-      const near = synced.find((d) => Math.abs((d.duration || 0) - duration) <= 5)
-      if (near) return near
-    }
-    return synced[0] || hits[0]
-  }
-
-  let data = null
-  let hit = null
-  if (t && a) {
-    data = await tryJson(`https://lrclib.net/api/search?track_name=${encodeURIComponent(t)}&artist_name=${encodeURIComponent(a)}${al ? '&album_name=' + encodeURIComponent(al) : ''}`).catch(() => null)
-    hit = pick(null, data)
-  }
-  if ((!hit) && t) {
-    data = await tryJson(`https://lrclib.net/api/search?track_name=${encodeURIComponent(t)}`).catch(() => null)
-    hit = pick(null, data)
-  }
-  // search hits sometimes omit syncedLyrics even when the canonical record has it — ask the get endpoint directly
-  if (t && a && !(hit?.syncedLyrics)) {
-    const q = new URLSearchParams()
-    q.set('track_name', t); q.set('artist_name', a)
-    if (al) q.set('album_name', al)
-    if (duration) q.set('duration', String(Math.round(duration)))
-    const exact = await tryJson(`https://lrclib.net/api/get?${q.toString()}`).catch(() => null)
-    if (exact?.syncedLyrics) hit = exact
+  if (cache.has(key)) {
+    const cached = cache.get(key)
+    setCache(key, cached) // refresh recency
+    return cached
   }
 
   let result = null
+  const hit = await queryLrclib(rawT, rawA, rawAl, duration)
+
   if (hit) {
-    const synced = hit.syncedLyrics
+    const synced = typeof hit.syncedLyrics === 'string' && hit.syncedLyrics.trim() ? hit.syncedLyrics : ''
     const lines = parseLrc(synced || hit.plainLyrics || '')
-    const plain = hit.plainLyrics || lines.map((l) => l.text).join('\n')
+    const plain =
+      (typeof hit.plainLyrics === 'string' && hit.plainLyrics.trim()) ||
+      lines.map((l) => l.text).join('\n')
+
     if (plain) {
       result = {
         lines,
@@ -62,74 +159,142 @@ async function get(title, artist, album, duration, geniusToken) {
       }
     }
   }
+
   if (!result) {
+    const t = cleanMeta(rawT) || rawT
+    const a = cleanMeta(rawA) || rawA
     result = await ovh(t, a)
-    if (result.source === 'none' && geniusToken) result = await genius(t, a, geniusToken)
-    if (result.source === 'none') result = await genius(t, a, null)
+    if (result.source === 'none') {
+      result = await genius(t, a, geniusToken || null)
+    }
   }
-  cache.set(key, result)
-  if (cache.size > 100) cache.delete(cache.keys().next().value)
+
+  setCache(key, result)
   return result
 }
 
 async function ovh(t, a) {
+  if (!t) return { lines: [], plain: '', source: 'none' }
   try {
-    const u = `https://api.lyrics.ovh/v1/${encodeURIComponent(a || t)}/${encodeURIComponent(t)}`
-    const r = await fetch(u, { signal: AbortSignal.timeout(8000) })
+    const artistParam = encodeURIComponent(a || t)
+    const titleParam = encodeURIComponent(t)
+    const u = `https://api.lyrics.ovh/v1/${artistParam}/${titleParam}`
+    const r = await fetch(u, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(8000)
+    })
     if (!r.ok) return { lines: [], plain: '', source: 'none' }
     const j = await r.json()
-    if (!j?.lyrics) return { lines: [], plain: '', source: 'none' }
-    return { lines: [], plain: j.lyrics.trim(), source: 'ovh' }
+    if (!j?.lyrics || typeof j.lyrics !== 'string') return { lines: [], plain: '', source: 'none' }
+    const plain = j.lyrics.replace(/\r\n/g, '\n').trim()
+    if (!plain) return { lines: [], plain: '', source: 'none' }
+    return { lines: [], plain, source: 'ovh' }
   } catch {
     return { lines: [], plain: '', source: 'none' }
   }
 }
 
-const stripTags = (html) => (html || '')
-  .replace(/<br\s*\/?>/gi, '\n')
-  .replace(/<\/p>/gi, '\n')
-  .replace(/<[^>]+>/g, '')
-  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-  .replace(/&quot;/g, '"').replace(/&#x27;|&apos;/g, "'").replace(/&nbsp;/g, ' ')
-  .replace(/\n{3,}/g, '\n\n').trim()
+const stripTags = (html) =>
+  (html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|section|blockquote)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+function extractLyricsContainers(html) {
+  const marker = 'data-lyrics-container="true"'
+  const results = []
+  let idx = 0
+
+  while ((idx = html.indexOf(marker, idx)) !== -1) {
+    const openTagEnd = html.indexOf('>', idx)
+    if (openTagEnd === -1) break
+
+    // Walk nested <div>...</div> tags so inner wrappers don't truncate lyrics
+    let depth = 1
+    let pos = openTagEnd + 1
+    const tagRegex = /<\/?div\b[^>]*>/gi
+    tagRegex.lastIndex = pos
+
+    let match
+    let endPos = -1
+    while ((match = tagRegex.exec(html)) !== null) {
+      if (match[0].startsWith('</')) {
+        depth--
+        if (depth === 0) {
+          endPos = match.index
+          break
+        }
+      } else {
+        depth++
+      }
+    }
+
+    if (endPos !== -1) {
+      results.push(html.slice(openTagEnd + 1, endPos))
+      idx = endPos + 6
+    } else {
+      idx = openTagEnd + 1
+    }
+  }
+
+  return results
+}
 
 async function genius(t, a, token) {
   try {
     let path = null
     if (token) {
-      const s = await fetch(`https://api.genius.com/search?q=${encodeURIComponent(`${t} ${a || ''}`.trim())}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const q = encodeURIComponent(`${t} ${a || ''}`.trim())
+      const s = await fetch(`https://api.genius.com/search?q=${q}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'User-Agent': USER_AGENT
+        },
         signal: AbortSignal.timeout(8000)
       })
       if (s.ok) {
         const j = await s.json()
-        const hit = j?.response?.hits?.[0]?.result
+        const hit = j?.response?.hits?.find((h) => h?.result?.path)?.result
         if (hit?.path) path = hit.path
       }
     }
-    // no token: guess the slug from title + artist
+
     if (!path) {
-      const slug = `${t} ${a || ''}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+      const slug = `${t} ${a || ''}`
+        .normalize('NFD')
+        .replace(/\p{Diacritic}/gu, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+      if (!slug) return { lines: [], plain: '', source: 'none' }
       path = `/${slug}-lyrics`
     }
+
     const html = await geniusPage(path)
     if (!html) return { lines: [], plain: '', source: 'none' }
 
-    // modern pages embed lyrics in __PRELOADED_STATE__ json
-    const m = html.match(/"html":"([\s\S]*?)","children"/)
     let plain = ''
-    if (m) {
-      plain = stripTags(m[1]
-        .replace(/\\n/g, '\n')
-        .replace(/\\"/g, '"')
-        .replace(/\\u0026/g, '&')
-        .replace(/\\u0027/g, "'"))
+    const containers = extractLyricsContainers(html)
+    if (containers.length > 0) {
+      plain = containers.map(stripTags).filter(Boolean).join('\n\n')
     } else {
-      const blocks = [...html.matchAll(/<div[^>]*data-lyrics-container="true"[^>]*>([\s\S]*?)<\/div>/g)].map((x) => x[1])
-      plain = blocks.map(stripTags).join('\n\n')
+      const m = html.match(/"html":"((?:\\.|[^"\\])*)"\s*,\s*"children"/)
+      if (m) {
+        const decoded = JSON.parse(`"${m[1]}"`)
+        plain = stripTags(decoded)
+      }
     }
+
     if (!plain) return { lines: [], plain: '', source: 'none' }
     return { lines: [], plain, source: 'genius' }
   } catch {
@@ -138,31 +303,65 @@ async function genius(t, a, token) {
 }
 
 async function geniusPage(path) {
-  const url = `https://genius.com${path}`
-  // direct first (works in some regions), public proxy second (Cloudflare is hostile to plain fetches)
-  try {
-    const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) })
-    if (r.ok) return await r.text()
-  } catch {}
-  try {
-    const r = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`, {
-      headers: { 'User-Agent': UA },
-      signal: AbortSignal.timeout(15000)
-    })
-    if (r.ok) return await r.text()
-  } catch {}
+  const url = `https://genius.com${path.startsWith('/') ? path : `/${path}`}`
+  const proxies = [
+    url,
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+    `https://r.jina.ai/http://genius.com${path.startsWith('/') ? path : `/${path}`}`
+  ]
+
+  for (const target of proxies) {
+    try {
+      const r = await fetch(target, {
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9'
+        },
+        signal: AbortSignal.timeout(12000)
+      })
+      if (r.ok) {
+        const text = await r.text()
+        if (text && (text.includes('data-lyrics-container') || text.includes('__PRELOADED_STATE__'))) {
+          return text
+        }
+      }
+    } catch {
+      // try next endpoint
+    }
+  }
+
   return null
 }
 
 function parseLrc(lrc) {
   const out = []
-  for (const raw of (lrc || '').split('\n')) {
-    const m = raw.match(/\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]\s*(.*)/)
-    if (!m) continue
-    const time = Number(m[1]) * 60 + Number(m[2]) + Number(m[3] || 0) / (m[3] && m[3].length === 3 ? 1000 : 100)
-    const text = m[4].trim()
-    if (text) out.push({ time, text })
+  const tagRegex = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g
+
+  for (const rawLine of (lrc || '').replace(/\r\n/g, '\n').split('\n')) {
+    const timestamps = []
+    tagRegex.lastIndex = 0
+    let lastIndex = 0
+    let m
+
+    while ((m = tagRegex.exec(rawLine)) !== null) {
+      const mins = Number(m[1])
+      const secs = Number(m[2])
+      const fracRaw = m[3] || '0'
+      const frac = Number(fracRaw) / Math.pow(10, fracRaw.length)
+      timestamps.push(mins * 60 + secs + frac)
+      lastIndex = tagRegex.lastIndex
+    }
+
+    if (timestamps.length === 0) continue
+    const text = rawLine.slice(lastIndex).trim()
+    if (!text) continue
+
+    for (const time of timestamps) {
+      out.push({ time, text })
+    }
   }
+
   return out.sort((x, y) => x.time - y.time)
 }
 

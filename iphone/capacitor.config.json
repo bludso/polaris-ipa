@@ -1,15 +1,15 @@
 {
-  "appId": "com.polaris.ios",
-  "appName": "Polaris",
+  "appId": "com.polaris.app",
+  "appName": "Track",
   "webDir": "dist",
   "ios": {
-    "scheme": "polaris",
+    "scheme": "track",
     "contentInset": "always",
     "limitsNavigationsToAppBoundDomains": true,
     "preferredContentMode": "mobile"
   },
   "server": {
     "androidScheme": "https",
-    "iosScheme": "polaris"
+    "iosScheme": "track"
   }
 }
