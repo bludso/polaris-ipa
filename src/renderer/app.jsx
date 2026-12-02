@@ -19,7 +19,7 @@ import MobileShell from './components/MobileShell'
 import BackgroundGradient from './components/BackgroundGradient'
 import AuthScreen from './components/AuthScreen'
 import * as I from './components/icons'
-import { audio, subscribe, getTick, resolveCached, hasCachedUrl, standbyLoad, standbyHolds, takeover, setVolume as setAudioVolume, addListener, removeListener, markStreamFailed, snapshotAudioState } from './audio'
+import { audio, subscribe, getTick, resolveCached, hasCachedUrl, standbyLoad, standbyHolds, takeover, setVolume as setAudioVolume, addListener, removeListener, markStreamFailed, snapshotAudioState, resumeAfterError } from './audio'
 
 const AppCtx = createContext(null)
 export const useApp = () => useContext(AppCtx)
@@ -108,6 +108,7 @@ function App({ account, onAccountChange }) {
   const shuffleRef = useRef(shuffle); shuffleRef.current = shuffle
   const repeatRef = useRef(repeat); repeatRef.current = repeat
   const roomRef = useRef(room); roomRef.current = room
+  const viewRef = useRef(view); viewRef.current = view
   const playingRef = useRef(playing); playingRef.current = playing
   const historyRef = useRef(history); historyRef.current = history
   const settingsRef = useRef(settings); settingsRef.current = settings
@@ -115,12 +116,19 @@ function App({ account, onAccountChange }) {
   const freshRetryRef = useRef(null)
   const playSeqRef = useRef(0)
   const toastTimer = useRef(null)
-  // stream-death guard: per-track retry budget + a session-wide failure
-  // window so a broken backend can never turn into an endless retry loop
-  const retryBudgetRef = useRef({ id: null, tries: 0, lastTry: 0 })
-  const failWindowRef = useRef([])
-  const STREAM_RETRY_MAX = 2
-  const STREAM_RETRY_COOLDOWN = 5000
+  // long-pause recovery: while paused the idle stream connection dies
+  // server-side and <audio> fires an error — never auto-retry that (it would
+  // auto-play the paused track); just flag a reload for the next resume
+  const pausedAtRef = useRef(0)
+  const resumeNeedsReloadRef = useRef(false)
+  // single-retry guard: a failed track gets exactly ONE fresh resolve, then it
+  // is failed for good (actionable error state) — no silent multi-minute loops
+  const FRESH_RESOLVE_TIMEOUT = 20000
+  // debounced queue prefetch — rapid skips cancel the pending warm instead of
+  // queueing stale resolves for songs the user already skipped
+  const prefetchTimerRef = useRef(null)
+  const playTrackRef = useRef(null)
+  const playNextRef = useRef(null)
   // similar-song radio: rotating seed list + session-wide dedupe
   const radioRotationRef = useRef({ list: [], i: 0 })
   const radioSeenRef = useRef(new Set())
@@ -164,6 +172,21 @@ function App({ account, onAccountChange }) {
     setToast(msg)
     clearTimeout(toastTimer.current)
     toastTimer.current = setTimeout(() => setToast(null), 3200)
+  }, [])
+
+  // non-blocking failed-track state: the player stays alive, the queue keeps
+  // working, and the toast offers manual Retry / Skip instead of auto-looping
+  const showTrackError = useCallback((track, msg) => {
+    setPlaying(false)
+    setToast({
+      msg: `couldn't play "${track?.title || 'track'}" — ${msg}`,
+      actions: [
+        { label: 'Retry', onClick: () => { freshRetryRef.current = null; playTrackRef.current(track) } },
+        { label: 'Skip', onClick: () => playNextRef.current(true) }
+      ]
+    })
+    clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(null), 8000)
   }, [])
 
   const persist = useCallback((data) => {
@@ -226,37 +249,33 @@ function App({ account, onAccountChange }) {
       const cur = currentRef.current
       if (!cur) return
       const errMsg = audio.error?.message || (audio.error?.code ? `media error ${audio.error.code}` : 'unknown media error')
-      const now = Date.now()
-      // session window: three dead streams in a minute means something is
-      // wrong upstream — stop and say the real error instead of looping
-      failWindowRef.current = failWindowRef.current.filter((t) => now - t < 60000)
-      failWindowRef.current.push(now)
-      if (failWindowRef.current.length >= 3) {
-        failWindowRef.current = []
-        notify(`playback stopped — ${errMsg}`)
-        setPlaying(false)
-        return
-      }
-      const budget = retryBudgetRef.current
-      const sameTrack = budget.id === cur.id
-      if (sameTrack && now - budget.lastTry < STREAM_RETRY_COOLDOWN) {
-        notify(`stream failed — ${errMsg}`)
-        setPlaying(false)
-        return
-      }
-      if (sameTrack && budget.tries >= STREAM_RETRY_MAX) {
-        notify(`couldn't play "${cur.title}" — ${errMsg}`)
-        setPlaying(false)
-        return
-      }
-      markStreamFailed(cur)
-      budget.id = cur.id
-      budget.tries = sameTrack ? budget.tries + 1 : 1
-      budget.lastTry = now
       const s = snapshotAudioState().active
       console.log(`[polaris] <audio> error: src=${s.src} networkState=${s.networkState} readyState=${s.readyState} error=${s.errorCode} ${s.errorName || ''}${s.errorMessage ? ` (${s.errorMessage})` : ''}`)
+      if (!playingRef.current) {
+        // paused stream died (idle connection dropped) — keep the pause,
+        // keep the cache, reload quietly on next resume
+        resumeNeedsReloadRef.current = true
+        console.log('[polaris] <audio> error while paused — flagged reload-on-resume')
+        return
+      }
+      if (freshRetryRef.current) {
+        // the single fresh resolve already ran and the stream still failed —
+        // fail the track for good, never loop
+        showTrackError(cur, `${s.errorName || `error ${s.errorCode}`} · ${errMsg}`)
+        return
+      }
+      freshRetryRef.current = cur.id
+      markStreamFailed(cur)
       notify(`stream died — resolving a fresh one · ${s.errorName || `error ${s.errorCode}`} net=${s.networkState} ready=${s.readyState}`)
-      playTrack(cur, { fresh: true })
+      const retry = playTrack(cur, { fresh: true })
+      // hard cap: a fresh resolve that cannot land in time is dead, not slow
+      const t = setTimeout(() => {
+        if (freshRetryRef.current === cur.id) {
+          freshRetryRef.current = null
+          showTrackError(cur, 'fresh resolve timed out')
+        }
+      }, FRESH_RESOLVE_TIMEOUT)
+      retry.finally(() => clearTimeout(t))
     }
     addListener('ended', onEnded)
     addListener('error', onErr)
@@ -280,6 +299,15 @@ function App({ account, onAccountChange }) {
     })
   }, [current, playing, settings?.integrations?.discordRpc])
 
+  // ---- background playback (mobile) ----
+  // keep the foreground service in sync with playing so audio survives
+  // the app going to background; no-op on desktop
+  useEffect(() => {
+    const bg = window.polaris?.bgMode
+    if (!bg) return
+    bg.setEnabled(!!playing).catch(() => {})
+  }, [playing])
+
   const recordPlay = useCallback((t) => {
     const item = { track: { id: t.id, title: t.title, artist: t.artist, thumb: t.thumb, duration: t.duration }, at: Date.now() }
     const next = [item, ...historyRef.current.filter((x) => x.track?.id !== t.id)].slice(0, 300)
@@ -293,14 +321,21 @@ function App({ account, onAccountChange }) {
 
   // warm the next streams while the current one plays — standby element gets
   // the media loaded, and the URLs for the two after land in cache. All of it
-  // runs at low priority: a user tap always jumps ahead of this work.
+  // runs at low priority: a user tap always jumps ahead of this work. The
+  // next track also gets a server-side /v1/prefetch (background resolve +
+  // first-byte warm, answers 202 instantly) so a skip starts from cache.
   const prefetchNext = useCallback(() => {
     const q = queueRef.current
     const cur = currentRef.current
     if (!q.length || !cur) return
     const idx = q.findIndex((t) => t.id === cur.id)
     const next = shuffleRef.current ? q[Math.floor(Math.random() * q.length)] : q[(idx + 1) % q.length]
-    if (next && next.id !== cur.id && !standbyHolds(next.id)) standbyLoad(next, { priority: 'low' }).catch(() => {})
+    if (next && next.id !== cur.id) {
+      if (!hasCachedUrl(next)) {
+        try { window.polaris.prefetch?.(next.id, next.url)?.catch(() => {}) } catch {}
+      }
+      if (!standbyHolds(next.id)) standbyLoad(next, { priority: 'low' }).catch(() => {})
+    }
     if (!shuffleRef.current && q.length > 2) {
       const after = q[(idx + 2) % q.length]
       if (after && after.id !== cur.id && after.id !== next?.id) resolveCached(after, { priority: 'low' }).catch(() => {})
@@ -310,6 +345,13 @@ function App({ account, onAccountChange }) {
       if (after2 && after2.id !== cur.id && after2.id !== next?.id) resolveCached(after2, { priority: 'low' }).catch(() => {})
     }
   }, [])
+
+  // prefetch with a debounce: rapid skips re-arm the timer instead of piling
+  // stale low-priority resolves for songs the user already left behind
+  const schedulePrefetch = useCallback(() => {
+    clearTimeout(prefetchTimerRef.current)
+    prefetchTimerRef.current = setTimeout(prefetchNext, 1800)
+  }, [prefetchNext])
 
   // list pre-warming: opening a playlist/album/mix resolves its first few
   // uncached tracks in the background so tapping one starts fast. Small cap,
@@ -367,7 +409,10 @@ function App({ account, onAccountChange }) {
     }
   }, [])
 
-  useEffect(() => { prefetchNext() }, [prefetchNext, current?.id, queue, shuffle])
+  useEffect(() => {
+    schedulePrefetch()
+    return () => clearTimeout(prefetchTimerRef.current)
+  }, [schedulePrefetch, current?.id, queue, shuffle])
   useEffect(() => subscribe(() => {
     const { position, duration } = getTick()
     if (duration > 0 && duration - position <= 30) { prefetchNext(); refillRadio() }
@@ -376,8 +421,13 @@ function App({ account, onAccountChange }) {
   // ---- player controls ----
   const playTrack = useCallback(async (track, opts = {}) => {
     // optimistic UI: current + playing flip instantly, stream resolves behind it
+    clearTimeout(prefetchTimerRef.current) // a manual play cancels pending prefetch work
     const prev = currentRef.current
-    if (track.id !== prev?.id) freshRetryRef.current = null
+    if (track.id !== prev?.id) {
+      freshRetryRef.current = null
+      resumeNeedsReloadRef.current = false
+      pausedAtRef.current = 0
+    }
     // played tracks leave the active up-next queue the moment the next one
     // starts — they live on in history (recordPlay), never in the queue
     if (prev && prev.id !== track.id) {
@@ -390,6 +440,8 @@ function App({ account, onAccountChange }) {
     try {
       const { url, res } = await standbyLoad(track, { fresh: !!opts.fresh })
       if (playSeq !== playSeqRef.current) return
+      // a fresh retry whose 20s cap fired (or was skipped) must not resurrect
+      if (opts.fresh && freshRetryRef.current !== track.id) return
       const t = { ...track, ...(res?.track || {}), streamId: track.id }
       setCurrent(t)
       if (!takeover(track.id)) {
@@ -399,8 +451,6 @@ function App({ account, onAccountChange }) {
       }
       await audio.play().catch(() => {})
       freshRetryRef.current = null
-      retryBudgetRef.current = { id: null, tries: 0, lastTry: 0 }
-      failWindowRef.current = []
       recordPlay(t)
       if (opts.addToQueue) {
         setQueue((q) => [...q, t])
@@ -409,15 +459,20 @@ function App({ account, onAccountChange }) {
         broadcast({ kind: 'track', track: t })
       }
       try { await window.polaris.streamCache(t.id, url) } catch {}
-      prefetchNext()
+      schedulePrefetch()
       refillRadio()
     } catch (e) {
       setPlaying(false)
-      notify('could not resolve stream: ' + e.message)
+      if (opts.fresh) {
+        freshRetryRef.current = null
+        showTrackError(track, e.message)
+      } else {
+        notify('could not resolve stream: ' + e.message)
+      }
     } finally {
       if (playSeq === playSeqRef.current) setResolving(false)
     }
-  }, [prefetchNext, recordPlay, refillRadio])
+  }, [schedulePrefetch, showTrackError, recordPlay, refillRadio])
 
   const playQueueAt = useCallback(async (i) => {
     const q = queueRef.current
@@ -452,6 +507,11 @@ function App({ account, onAccountChange }) {
     else if (next && next.id === cur.id) { audio.currentTime = 0; audio.play() }
   }, [playTrack, refillRadio])
 
+  // mirror refs so the error toast's Retry/Skip buttons always call the
+  // current handlers even from the mount-time audio-effect closure
+  playTrackRef.current = playTrack
+  playNextRef.current = playNext
+
   const playPrev = useCallback(() => {
     const q = queueRef.current
     const cur = currentRef.current
@@ -467,9 +527,29 @@ function App({ account, onAccountChange }) {
       return
     }
     if (playingRef.current) {
+      pausedAtRef.current = Date.now()
       audio.pause()
       setPlaying(false)
       broadcast({ kind: 'pause' })
+    } else if (audio.error || resumeNeedsReloadRef.current || (pausedAtRef.current && Date.now() - pausedAtRef.current > 10 * 60 * 1000)) {
+      // stream died while paused (or pause outlived the connection) — reload
+      // first, then resume exactly where the pause was
+      const cur = currentRef.current
+      const pos = audio.currentTime || 0
+      setPlaying(true)
+      broadcast({ kind: 'play' })
+      resumeAfterError(cur, pos)
+        .then((ok) => {
+          if (!ok) return
+          setPlaying(true)
+          broadcast({ kind: 'play' })
+          resumeNeedsReloadRef.current = false
+          pausedAtRef.current = 0
+        })
+        .catch((e) => {
+          setPlaying(false)
+          notify('could not resume: ' + (e?.message || e))
+        })
     } else {
       audio.play().catch(() => {})
       setPlaying(true)
@@ -723,7 +803,9 @@ function App({ account, onAccountChange }) {
   }, [])
 
   const openArtist = useCallback((name, thumb) => {
-    setArtistView({ name, thumb })
+    // on phone the artist view has no sidebar home to fall back to — remember
+    // the tab it was opened from so back returns there (desktop keeps 'home')
+    setArtistView({ name, thumb, back: IS_MOBILE ? viewRef.current : null })
     setView('artist')
   }, [])
 
@@ -934,7 +1016,7 @@ function App({ account, onAccountChange }) {
           {queueOpen && <QueuePanel />}
           {lyricsOpen && <LyricsView overlay />}
           <TrackContextMenu menu={trackMenu} onClose={() => setTrackMenu(null)} />
-          {toast && <div className="toast">{toast}</div>}
+          {toast && <div className="toast">{toast.msg || toast}{toast.actions ? <span className="toast-actions">{toast.actions.map((a) => <button key={a.label} onClick={a.onClick}>{a.label}</button>)}</span> : null}</div>}
         </div>
       </AppCtx.Provider>
     )
@@ -979,7 +1061,7 @@ function App({ account, onAccountChange }) {
         <PlayerBar />
         <MobileNav />
         <TrackContextMenu menu={trackMenu} onClose={() => setTrackMenu(null)} />
-        {toast && <div className="toast">{toast}</div>}
+        {toast && <div className="toast">{toast.msg || toast}{toast.actions ? <span className="toast-actions">{toast.actions.map((a) => <button key={a.label} onClick={a.onClick}>{a.label}</button>)}</span> : null}</div>}
       </div>
     </AppCtx.Provider>
   )

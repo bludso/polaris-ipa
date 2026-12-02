@@ -14,10 +14,32 @@ export default function LyricsView({ overlay = false }) {
   const [source, setSource] = useState('')
   const [loading, setLoading] = useState(false)
   const [closing, setClosing] = useState(false)
+  const [offset, setOffset] = useState(0)
   const closeTimer = useRef(null)
+  const offsetKey = `polaris:lyricsoffset:${current?.id || 'x'}`
+
+  // per-track lyric offset — the same LRC can sit early or late against a
+  // different YouTube master, so the user locks it once per track
+  useEffect(() => {
+    setOffset(Number(localStorage.getItem(offsetKey)) || 0)
+  }, [offsetKey])
+
+  const nudgeOffset = (delta) => () => {
+    setOffset((prev) => {
+      const next = Math.max(-5, Math.min(5, Math.round((prev + delta) * 100) / 100))
+      if (next) localStorage.setItem(offsetKey, String(next))
+      else localStorage.removeItem(offsetKey)
+      return next
+    })
+  }
+
+  const resetOffset = () => {
+    setOffset(0)
+    localStorage.removeItem(offsetKey)
+  }
 
   const trackDuration = Number(current?.seconds || current?.duration) || 0
-  const timedLines = useMemo(() => buildTimedLines(lines, trackDuration), [lines, trackDuration])
+  const timedLines = useMemo(() => buildTimedLines(lines, trackDuration, offset), [lines, trackDuration, offset])
   const isLiked = !!current && liked.some((track) => track.id === current.id)
   const blurBackground = settings?.appearance?.blurBackground !== false
 
@@ -78,6 +100,17 @@ export default function LyricsView({ overlay = false }) {
         <header className="lyrics-topbar">
           <button className="lyrics-round-btn" onClick={back} title={overlay ? 'Close lyrics' : 'Back home'}><I.Back size={19} /></button>
           <div className="lyrics-top-label"><I.Lyrics size={15} /> Lyrics</div>
+          <div className="lyrics-sync" role="group" aria-label="Lyrics sync offset">
+            <button className="lyrics-sync-btn" onClick={nudgeOffset(-0.25)} title="Lyrics 0.25s earlier">−</button>
+            <button
+              className={`lyrics-sync-val ${offset !== 0 ? 'set' : ''}`}
+              onClick={resetOffset}
+              title={offset !== 0 ? 'Reset sync' : 'In sync'}
+            >
+              {offset === 0 ? '0.0s' : `${offset > 0 ? '+' : ''}${offset.toFixed(2)}s`}
+            </button>
+            <button className="lyrics-sync-btn" onClick={nudgeOffset(0.25)} title="Lyrics 0.25s later">+</button>
+          </div>
           {overlay && <button className="lyrics-round-btn" onClick={closeOverlay} title="Close lyrics"><I.X size={18} /></button>}
         </header>
 

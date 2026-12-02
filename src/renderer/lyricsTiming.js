@@ -21,10 +21,11 @@ const suppliedWords = (line, count) => {
   return words
 }
 
-export function buildTimedLines(lines, duration) {
+export function buildTimedLines(lines, duration, offset = 0) {
+  const shift = Number(offset) || 0
   const source = (Array.isArray(lines) ? lines : [])
     .filter((line) => line && Number.isFinite(Number(line.time)) && String(line.text || '').trim())
-    .map((line) => ({ ...line, time: Number(line.time) }))
+    .map((line) => ({ ...line, time: Number(line.time) + shift }))
     .sort((a, b) => a.time - b.time)
 
   return source.map((line, index) => {
@@ -39,7 +40,11 @@ export function buildTimedLines(lines, duration) {
     const weights = tokens.map(wordWeight)
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0)
     const natural = weights.reduce((sum, weight) => sum + clamp(0.24 + weight * 0.055, 0.32, 1.1), 0)
-    let span = Math.min(available, Math.max(natural, available * 0.72), 12)
+    // back-to-back lines fill exactly to the next line's start — the old
+    // `available * 0.72` floor left a ~0.5s dead zone where the whole line
+    // sat fully lit before the next one started. Long instrumental gaps
+    // finish on the natural word-weight estimate instead of crawling.
+    let span = available <= 8 ? available : Math.min(available, Math.max(natural, 8), 12)
     if (tokens.length === 1) span = Math.min(span, 1.4)
 
     let cursor = line.time

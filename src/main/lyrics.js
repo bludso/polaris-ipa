@@ -20,6 +20,17 @@ const cleanMeta = (s) =>
     .replace(/\s+/g, ' ')
     .trim()
 
+// Strip trailing YouTube-style noise groups for matching only —
+// "(Official Video)", "[4K Remaster]" — display text is never touched
+const queryTitle = (s) =>
+  (s || '')
+    .replace(
+      /\s*[\[(][^)\]]*(?:official|music video|video|audio|lyrics?|visualizer|performance|remaster|4k|uhd|hd|clean|explicit|edit|version|slowed|sped|reverb)[^)\]]*[\])]\s*$/gi,
+      ''
+    )
+    .replace(/\s*[-–—]\s*(?:official\s+)?(?:music\s+)?(?:video|audio|lyrics?|visualizer|performance)\s*$/gi, '')
+    .trim()
+
 // Looser variant for fallback search when exact punctuation/subtitles mismatch
 const looseMeta = (s) =>
   cleanMeta(s)
@@ -36,13 +47,32 @@ function setCache(key, value) {
   }
 }
 
-async function fetchJson(url, headers = {}, timeoutMs = 10000) {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': USER_AGENT, ...headers },
-    signal: AbortSignal.timeout(timeoutMs)
-  })
-  if (!res.ok) return null
-  return res.json()
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// 3 attempts on 429/5xx/network with backoff — track-skip bursts trip
+// lrclib's rate limiter and previously surfaced as "no lyrics found"
+async function fetchJson(url, headers = {}, timeoutMs = 10000, attempts = 3) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': USER_AGENT, ...headers },
+        signal: AbortSignal.timeout(timeoutMs)
+      })
+      if (res.ok) return res.json()
+      if ((res.status === 429 || res.status >= 500) && attempt < attempts) {
+        await sleep(attempt === 1 ? 700 : 1400)
+        continue
+      }
+      return null
+    } catch {
+      if (attempt < attempts) {
+        await sleep(attempt === 1 ? 700 : 1400)
+        continue
+      }
+      return null
+    }
+  }
+  return null
 }
 
 function pickBestLrclibHit(hits, duration) {
@@ -67,7 +97,7 @@ function pickBestLrclibHit(hits, duration) {
 }
 
 async function queryLrclib(title, artist, album, duration) {
-  const cleanT = cleanMeta(title)
+  const cleanT = cleanMeta(queryTitle(title))
   const cleanA = cleanMeta(artist)
   const cleanAl = cleanMeta(album || '')
   const looseT = looseMeta(title)
@@ -90,7 +120,13 @@ async function queryLrclib(title, artist, album, duration) {
         if (duration && Number.isFinite(duration) && duration > 0) {
           q.set('duration', String(Math.round(duration)))
         }
-        const exact = await fetchJson(`${base}/api/get?${q.toString()}`).catch(() => null)
+        let exact = await fetchJson(`${base}/api/get?${q.toString()}`).catch(() => null)
+        // lrclib 404s /api/get when the duration param is off by a few
+        // seconds — retry once without it before falling back to search
+        if (!exact && q.has('duration')) {
+          q.delete('duration')
+          exact = await fetchJson(`${base}/api/get?${q.toString()}`).catch(() => null)
+        }
         if (exact?.syncedLyrics) return exact
         if (!best && (exact?.syncedLyrics || exact?.plainLyrics)) best = exact
       }

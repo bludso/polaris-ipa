@@ -65,10 +65,13 @@ export default function Settings({ initialSection = 'playback' }) {
   const [appInfo, setAppInfo] = useState(null)
   const [rpcStatus, setRpcStatus] = useState(null)
   const [ytdlpStatus, setYtdlpStatus] = useState(null)
+  const [ytStatus, setYtStatus] = useState(null)
+  const [ytPaste, setYtPaste] = useState('')
 
   useEffect(() => {
     window.polaris.app.info().then(setAppInfo).catch(() => {})
     window.polaris.rpc.status().then(setRpcStatus).catch(() => {})
+    if (window.polaris.ytAccount) window.polaris.ytAccount.status().then(setYtStatus).catch(() => {})
   }, [])
 
   if (!settings) return <div className="dim pad">loading settings…</div>
@@ -225,6 +228,60 @@ export default function Settings({ initialSection = 'playback' }) {
               }}>Install / check</button>
               {ytdlpStatus && <span className="dim small">{ytdlpStatus.ok ? 'ready' : 'missing'}</span>}
             </Row>
+            <Row
+              label="YouTube account"
+              desc={ytStatus?.linked
+                ? `Linked — ${ytStatus.cookieCount} cookies${ytStatus.expiresAt ? `, expire ${new Date(ytStatus.expiresAt).toLocaleDateString()}` : ', no expiry data'}. Resolves run on your account: better rate limits, age-restricted and members-only tracks.`
+                : 'Not linked — resolves run as a YouTube guest. Link your account by exporting a cookies.txt (Netscape format) from an incognito YouTube session so the cookies never rotate.'}
+            >
+              <span className={`dot ${ytStatus?.linked ? 'green' : 'red'}`} />
+              {!window.polaris.caps?.().mobile && (
+                <button className="create-btn" onClick={async () => {
+                  try {
+                    const r = await window.polaris.ytAccount.link()
+                    if (r?.canceled) return
+                    setYtStatus(r)
+                    notify(r?.linked ? 'YouTube account linked' : 'link failed')
+                  } catch (e) {
+                    notify('link failed: ' + e.message)
+                  }
+                }}>{ytStatus?.linked ? 'Replace' : 'Link account…'}</button>
+              )}
+              {ytStatus?.linked && (
+                <button className="create-btn" onClick={async () => {
+                  try {
+                    setYtStatus(await window.polaris.ytAccount.unlink())
+                    notify('YouTube account unlinked')
+                  } catch (e) {
+                    notify('unlink failed: ' + e.message)
+                  }
+                }}>Unlink</button>
+              )}
+            </Row>
+            {window.polaris.caps?.().mobile && (
+              <div className="settings-mobile-yt">
+                <textarea
+                  className="settings-input yt-cookies-paste"
+                  rows={5}
+                  placeholder={'Paste your cookies.txt contents here (Netscape format)…'}
+                  onChange={(e) => setYtPaste(e.target.value)}
+                />
+                <button
+                  className="create-btn"
+                  disabled={!ytPaste.trim()}
+                  onClick={async () => {
+                    try {
+                      const r = await window.polaris.ytAccount.link(ytPaste)
+                      setYtStatus(r)
+                      if (r?.linked) setYtPaste('')
+                      notify(r?.linked ? 'YouTube account linked' : 'link failed: ' + (r?.error || ''))
+                    } catch (e) {
+                      notify('link failed: ' + e.message)
+                    }
+                  }}
+                >{ytStatus?.linked ? 'Replace account' : 'Link pasted cookies'}</button>
+              </div>
+            )}
           </div>
         )}
 

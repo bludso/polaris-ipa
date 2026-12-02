@@ -62,7 +62,7 @@ export default function ArtistView({ artist }) {
   return (
     <div className="artist-view">
       <div className="artist-head">
-        <button className="icon-btn" onClick={() => setView('home')} title="Back"><I.Back size={18} /></button>
+        <button className="icon-btn" onClick={() => setView(artist.back || 'home')} title="Back"><I.Back size={18} /></button>
         <div className="artist-avatar">
           {artist.thumb
             ? <img src={artist.thumb} alt="" onError={(e) => { e.target.style.display = 'none' }} />

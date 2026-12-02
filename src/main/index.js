@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, globalShortcut } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, globalShortcut, dialog } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { getPort, startServer, stopServer, hostRoom, joinRoom, joinRoomUrl, leaveRoom, sendRoomAction, updateRoomState, cacheStream, setActionListener } = require('./server')
@@ -245,11 +245,29 @@ ipcMain.handle('album:page', async (e, albumId, title, artist) => {
 ipcMain.handle('album:preheat', (e, albumId, title, artist) => { warmAlbum(albumId, title, artist); return true })
 ipcMain.handle('related', (e, id, limit) => ytdlp.related(id, limit))
 ipcMain.handle('resolve', (e, id, url, fresh, priority) => connect.cloudResolve(id, url, fresh, priority))
+ipcMain.handle('prefetch', (e, id, url) => connect.cloudPrefetch(id, url))
 ipcMain.handle('lyrics', (e, title, artist, album, duration) => {
   const s = settings.get() || {}
   return lyrics.get(title, artist, album, duration, s.integrations?.geniusToken)
 })
 ipcMain.handle('setup:ytdlp', () => ytdlp.ensureBinary())
+
+// ---- linked YouTube account (server-side cookies.txt) ----
+ipcMain.handle('ytaccount:status', () => connect.ytAccountStatus())
+ipcMain.handle('ytaccount:link', async () => {
+  const picked = await dialog.showOpenDialog(win, {
+    title: 'Choose your YouTube cookies.txt',
+    filters: [
+      { name: 'Netscape cookies', extensions: ['txt'] },
+      { name: 'All files', extensions: ['*'] }
+    ],
+    properties: ['openFile']
+  })
+  if (picked.canceled || !picked.filePaths[0]) return { canceled: true }
+  const text = fs.readFileSync(picked.filePaths[0], 'utf8')
+  return connect.ytAccountLink(text)
+})
+ipcMain.handle('ytaccount:unlink', () => connect.ytAccountUnlink())
 
 // ---- miniplayer ----
 ipcMain.handle('mini:command', (e, cmd) => { send('mini:command', cmd); return true })

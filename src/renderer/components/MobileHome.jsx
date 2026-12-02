@@ -124,7 +124,7 @@ export default function MobileHome() {
                   <span className="m-rc-play"><I.Play size={16} /></span>
                 </span>
                 <span className="m-card-label">{t.title.length > 20 ? t.title.slice(0, 20) + '…' : t.title}</span>
-                <span className="m-card-sub">{t.artist}</span>
+                <button className="artist-link" onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
               </button>
             ))}
           </div>
@@ -161,7 +161,7 @@ export default function MobileHome() {
                 {t.thumb ? <img src={t.thumb} alt="" loading="lazy" onError={(e) => { e.target.style.display = 'none' }} /> : <I.Library size={22} />}
               </span>
               <span className="m-card-label">{t.title.length > 20 ? t.title.slice(0, 20) + '…' : t.title}</span>
-              <span className="m-card-sub">{t.artist}</span>
+              <button className="artist-link" onClick={(e) => { e.stopPropagation(); openArtist(t.artist, t.thumb) }}>{t.artist}</button>
             </button>
           ))}
         </div>

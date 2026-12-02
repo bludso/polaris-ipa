@@ -253,6 +253,30 @@ function removeLiked(userId, trackId) {
   scheduleWrite()
 }
 
+// ---- liked tracks (client syncs its full list; server replaces) ----
+function replaceLiked(userId, tracks) {
+  const uid = String(userId)
+  db.run('BEGIN')
+  try {
+    db.run('DELETE FROM liked_tracks WHERE user_id = ?', [uid])
+    const now = Date.now()
+    const seen = new Set()
+    for (const t of tracks || []) {
+      if (!t?.id) continue
+      const tid = String(t.id)
+      if (seen.has(tid)) continue
+      seen.add(tid)
+      db.run('INSERT INTO liked_tracks (user_id, track_id, track_json, added_at) VALUES (?,?,?,?)',
+        [uid, tid, JSON.stringify(t), now])
+    }
+    db.run('COMMIT')
+    scheduleWrite()
+  } catch (e) {
+    try { db.run('ROLLBACK') } catch {}
+    throw e
+  }
+}
+
 // ---- playlists ----
 function getPlaylists(userId) {
   const rows = all('SELECT * FROM playlists WHERE user_id = ? ORDER BY created_at ASC', [String(userId)])
@@ -266,6 +290,47 @@ function getPlaylists(userId) {
     })
   }
   return out
+}
+
+// ---- playlists (client syncs its full set) ----
+function replacePlaylists(userId, playlists) {
+  const uid = String(userId)
+  db.run('BEGIN')
+  try {
+    const mine = all('SELECT id FROM playlists WHERE user_id = ?', [uid]).map((r) => r.id)
+    for (const pid of mine) db.run('DELETE FROM playlist_tracks WHERE playlist_id = ?', [pid])
+    db.run('DELETE FROM playlists WHERE user_id = ?', [uid])
+
+    const seenPlaylists = new Set()
+    for (const p of playlists || []) {
+      if (!p?.id || !p.name) continue
+      const pid = String(p.id)
+      if (seenPlaylists.has(pid)) continue
+      seenPlaylists.add(pid)
+
+      // Clear any leftover row/tracks with the same primary key ID before inserting
+      db.run('DELETE FROM playlist_tracks WHERE playlist_id = ?', [pid])
+      db.run('DELETE FROM playlists WHERE id = ?', [pid])
+      db.run('INSERT INTO playlists (id, user_id, name, created_at) VALUES (?,?,?,?)',
+        [pid, uid, String(p.name).slice(0, 100), Number(p.created) || Date.now()])
+
+      let pos = 0
+      const seenTracks = new Set()
+      for (const t of p.tracks || []) {
+        if (!t?.id) continue
+        const tid = String(t.id)
+        if (seenTracks.has(tid)) continue
+        seenTracks.add(tid)
+        db.run('INSERT INTO playlist_tracks (playlist_id, track_id, track_json, position) VALUES (?,?,?,?)',
+          [pid, tid, JSON.stringify(t), pos++])
+      }
+    }
+    db.run('COMMIT')
+    scheduleWrite()
+  } catch (e) {
+    try { db.run('ROLLBACK') } catch {}
+    throw e
+  }
 }
 
 // ---- settings ----
@@ -289,73 +354,7 @@ module.exports = {
   insertSession, getSessionByHash, deleteSession, deleteExpiredSessions,
   touchDevice,
   getPlayback, savePlayback,
-  getLiked, addLiked, removeLiked,
-  getPlaylists,
+  getLiked, addLiked, removeLiked, replaceLiked,
+  getPlaylists, replacePlaylists,
   getSettings, saveSettings
 }
-
-// ---- liked tracks (client syncs its full list; server replaces) ----
-function replaceLiked(userId, tracks) {
-  db.run('BEGIN')
-  try {
-    db.run('DELETE FROM liked_tracks WHERE user_id = ?', [userId])
-    const now = Date.now()
-    const seen = new Set()
-    for (const t of tracks || []) {
-      if (!t?.id) continue
-      const tid = String(t.id)
-      if (seen.has(tid)) continue
-      seen.add(tid)
-      db.run('INSERT INTO liked_tracks (user_id, track_id, track_json, added_at) VALUES (?,?,?,?)',
-        [userId, tid, JSON.stringify(t), now])
-    }
-    db.run('COMMIT')
-    scheduleWrite()
-  } catch (e) {
-    try { db.run('ROLLBACK') } catch {}
-    throw e
-  }
-}
-
-// ---- playlists (client syncs its full set) ----
-function replacePlaylists(userId, playlists) {
-  db.run('BEGIN')
-  try {
-    const mine = all('SELECT id FROM playlists WHERE user_id = ?', [userId]).map((r) => r.id)
-    for (const pid of mine) db.run('DELETE FROM playlist_tracks WHERE playlist_id = ?', [pid])
-    db.run('DELETE FROM playlists WHERE user_id = ?', [userId])
-
-    const seenPlaylists = new Set()
-    for (const p of playlists || []) {
-      if (!p?.id || !p.name) continue
-      const pid = String(p.id)
-      if (seenPlaylists.has(pid)) continue
-      seenPlaylists.add(pid)
-
-      // Clear any leftover row/tracks with the same primary key ID before inserting
-      db.run('DELETE FROM playlist_tracks WHERE playlist_id = ?', [pid])
-      db.run('DELETE FROM playlists WHERE id = ?', [pid])
-      db.run('INSERT INTO playlists (id, user_id, name, created_at) VALUES (?,?,?,?)',
-        [pid, userId, String(p.name).slice(0, 100), Number(p.created) || Date.now()])
-
-      let pos = 0
-      const seenTracks = new Set()
-      for (const t of p.tracks || []) {
-        if (!t?.id) continue
-        const tid = String(t.id)
-        if (seenTracks.has(tid)) continue
-        seenTracks.add(tid)
-        db.run('INSERT INTO playlist_tracks (playlist_id, track_id, track_json, position) VALUES (?,?,?,?)',
-          [pid, tid, JSON.stringify(t), pos++])
-      }
-    }
-    db.run('COMMIT')
-    scheduleWrite()
-  } catch (e) {
-    try { db.run('ROLLBACK') } catch {}
-    throw e
-  }
-}
-
-module.exports.replaceLiked = replaceLiked
-module.exports.replacePlaylists = replacePlaylists

@@ -23,6 +23,19 @@ let searchSeq = 0
 // IP-bound to this server, so direct playback 403s on every client
 const PROXY_UA = 'Track/1.0 (audio proxy)'
 const MIME_BY_EXT = { m4a: 'audio/mp4', mp4: 'video/mp4', webm: 'audio/webm', opus: 'audio/webm', mp3: 'audio/mpeg', aac: 'audio/aac', ogg: 'audio/ogg' }
+// datacenter IPs can be delivery-blocked by googlevideo even with valid
+// resolves; route the stream hop through an egress proxy when configured:
+// POLARIS_STREAM_PROXY=http://user:pass@host:port (or socks5h://...)
+const STREAM_PROXY = process.env.POLARIS_STREAM_PROXY || ''
+let proxyAgent = null
+function streamDispatcher() {
+  if (!STREAM_PROXY) return undefined
+  if (!proxyAgent) {
+    const { ProxyAgent } = require('undici')
+    proxyAgent = new ProxyAgent(STREAM_PROXY)
+  }
+  return proxyAgent
+}
 
 function attachMedia(app) {
   app.post('/v1/search', optionalAuth, async (req, res) => {
@@ -49,16 +62,19 @@ function attachMedia(app) {
     if (!id && !url) return res.status(400).json({ error: 'nothing to resolve' })
     try {
       const value = await ytdlp.resolve(id, url, !!req.body?.fresh, { priority: req.body?.priority === 'low' ? 'low' : 'high' })
+      console.log(`[polaris] resolve id=${id.slice(0, 40)} videoId=${value.track?.id || '?'} ext=${value.ext || '?'} expiresAt=${value.expiresAt || '?'}`)
       // hand the client a URL to THIS server, never the raw googlevideo one —
       // the raw URL only works from the backend's own IP
       const proto = req.protocol === 'http' && req.headers['x-forwarded-proto'] === 'https' ? 'https' : req.protocol
       const vid = value.track?.id || id || 'unknown'
+      const extQ = value.ext ? `?ext=${encodeURIComponent(value.ext)}` : ''
       res.json({
         ...value,
         rawUrl: value.url,
-        url: `${proto}://${req.get('host')}/v1/stream/${encodeURIComponent(vid)}`
+        url: `${proto}://${req.get('host')}/v1/stream/${encodeURIComponent(vid)}${extQ}`
       })
     } catch (e) {
+      console.error(`[polaris] resolve failed id=${id.slice(0, 40)}: ${e.message.slice(0, 400)}`)
       res.status(502).json({ error: e.message })
     }
   })
@@ -70,23 +86,44 @@ function attachMedia(app) {
     if (!id) return res.status(400).json({ error: 'no stream id' })
     let upstream
     const ac = new AbortController()
-    try {
-      const source = await ytdlp.streamSource(decodeURIComponent(id))
-      upstream = await fetch(source.url, {
-        headers: {
-          Range: req.headers.range,
-          'User-Agent': PROXY_UA,
-          'Accept': '*/*'
-        },
-        redirect: 'follow',
-        signal: ac.signal
-      })
-    } catch (e) {
-      return res.status(502).json({ error: 'stream unavailable: ' + e.message })
+    const upstreamHeaders = { 'User-Agent': PROXY_UA, 'Accept': '*/*' }
+    // Range only rides along when the client sent one — an absent client
+    // Range must stay absent upstream (a literal "undefined" header value
+    // makes googlevideo answer 416)
+    if (req.headers.range) upstreamHeaders.Range = req.headers.range
+    let lastStatus = 0
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        // googlevideo edges vary per resolve: a 403 on one edge can pass on
+        // another, so retry once with a fresh (uncached) resolve
+        const source = await ytdlp.streamSource(decodeURIComponent(id), attempt === 1)
+        upstream = await fetch(source.url, {
+          headers: upstreamHeaders,
+          redirect: 'follow',
+          signal: ac.signal,
+          dispatcher: streamDispatcher()
+        })
+        lastStatus = upstream.status
+        if (upstream.status !== 403 || attempt === 1 || STREAM_PROXY) break
+        console.warn(`[polaris] stream id=${id.slice(0, 40)} upstream 403 on first edge, re-resolving fresh`)
+      } catch (e) {
+        console.error(`[polaris] stream id=${id.slice(0, 40)} upstream fetch failed: ${e.message.slice(0, 300)}`)
+        return res.status(502).json({ error: 'stream unavailable: ' + e.message })
+      }
     }
     if (upstream.status !== 200 && upstream.status !== 206) {
       const text = await upstream.text().catch(() => '')
-      return res.status(502).json({ error: `upstream ${upstream.status}: ${text.slice(0, 200)}` })
+      console.error(`[polaris] stream id=${id.slice(0, 40)} upstream ${upstream.status} ct=${upstream.headers.get('content-type') || '?'} body=${text.slice(0, 120).replace(/\s+/g, ' ')}`)
+      const hint = upstream.status === 403 && !STREAM_PROXY ? ' — googlevideo delivery blocked for this IP, set POLARIS_STREAM_PROXY' : ''
+      return res.status(502).json({ error: `upstream ${upstream.status}: ${text.slice(0, 200)}${hint}` })
+    }
+    // a 200 with an HTML/JSON body is an error page, not audio — piping it to
+    // an <audio> element ends as MEDIA_ERR_SRC_NOT_SUPPORTED with no retry path
+    const upCt = String(upstream.headers.get('content-type') || '').toLowerCase()
+    if (upCt && !/audio\/|video\/|application\/octet-stream|application\/fmp4|binary\/octet-stream/.test(upCt)) {
+      const text = await upstream.text().catch(() => '')
+      console.error(`[polaris] stream id=${id.slice(0, 40)} upstream returned non-media body ct=${upCt} body=${text.slice(0, 120).replace(/\s+/g, ' ')}`)
+      return res.status(502).json({ error: `upstream returned non-audio content (${upCt || 'no content-type'})` })
     }
     const headers = upstream.headers
     res.status(upstream.status)
@@ -123,6 +160,32 @@ function attachMedia(app) {
     } catch (e) {
       res.status(502).json({ error: e.message })
     }
+  })
+
+  // non-blocking queue prefetch: answers 202 immediately, resolves in the
+  // background at LOW priority (never competes with a user tap), and warms
+  // the first bytes of the stream so a later /v1/stream starts instantly.
+  // Background rejections/aborts are swallowed — a prefetch must never error.
+  app.post('/v1/prefetch', optionalAuth, (req, res) => {
+    const id = String(req.body?.id || '').slice(0, 200)
+    const url = String(req.body?.url || '').slice(0, 2000)
+    if (!id && !url) return res.status(400).json({ error: 'nothing to prefetch' })
+    res.status(202).json({ queued: true })
+    ytdlp.resolve(id, url, false, { priority: 'low' }).then(async (value) => {
+      try {
+        const ac = new AbortController()
+        const t = setTimeout(() => ac.abort(), 8000)
+        await fetch(value.url, {
+          headers: { 'User-Agent': PROXY_UA, Range: 'bytes=0-1023' },
+          redirect: 'follow',
+          signal: ac.signal,
+          dispatcher: streamDispatcher()
+        })
+        clearTimeout(t)
+      } catch { /* warm is best-effort — a dead edge here must not matter */ }
+    }).catch((e) => {
+      if (e?.name !== 'AbortError') console.log(`[polaris] prefetch id=${id.slice(0, 40)} failed: ${String(e?.message || e).slice(0, 120)}`)
+    })
   })
 }
 

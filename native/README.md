@@ -14,7 +14,7 @@ The app resolves its API base URL in this order:
 2. `EXPO_PUBLIC_POLARIS_API_URL` env var at build time
 3. `extra.polarisApiUrl` in `app.json` (empty by default → the auth screen shows the server field until configured)
 
-Loopback addresses (`localhost`, `127.*`, `0.0.0.0`, `::1`) are rejected. Use your LAN IP or the Oracle Cloud hostname — e.g. `https://92-6-59-218.nip.io`.
+Loopback addresses (`localhost`, `127.*`, `0.0.0.0`, `::1`) are rejected. Use your LAN IP or the Oracle Cloud hostname — e.g. `https://92-5-175-78.nip.io`.
 
 Secrets (JWT secret, data dir, port) live only in the backend's server-side `.env`. Nothing secret is bundled into the app.
 
@@ -53,7 +53,7 @@ Output: `C:\p\android\app\build\outputs\apk\release\app-release.apk` (all four A
 Before building, replace the placeholder env in `eas.json` with the real backend URL:
 
 ```json
-"env": { "EXPO_PUBLIC_POLARIS_API_URL": "https://92-6-59-218.nip.io" }
+"env": { "EXPO_PUBLIC_POLARIS_API_URL": "https://92-5-175-78.nip.io" }
 ```
 
 ```bash

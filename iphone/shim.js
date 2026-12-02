@@ -9,15 +9,16 @@
 // Side-effect import registers the Preferences proxy on Capacitor.Plugins —
 // without it window.Capacitor.Plugins.Preferences is never populated.
 import '@capacitor/preferences'
+import { BackgroundMode } from '@anuradev/capacitor-background-mode'
 
-const VERSION = '0.12.7'
+const VERSION = '0.12.12'
 const IS_ANDROID = /Android/i.test(navigator.userAgent || '')
 const PLATFORM = IS_ANDROID ? 'android' : 'ios'
 // Every Polaris call — search, mixes, top albums, stream resolution, auth,
 // account sync — goes to the cloud backend. Album tracklists come from the
 // public Deezer API; lyrics from lrclib/ovh. No other providers.
-const CLOUD_BASE = 'https://92-6-59-218.nip.io'
-const CLOUD_WS = 'wss://92-6-59-218.nip.io/sync'
+const CLOUD_BASE = 'https://92-5-175-78.nip.io'
+const CLOUD_WS = 'wss://92-5-175-78.nip.io/sync'
 
 // ---------- tiny event emitter (mirrors ipcRenderer.on('app:event')) ----------
 const listeners = new Map()
@@ -28,6 +29,36 @@ function onEvent(name, cb) {
 }
 function emit(name, payload) {
   listeners.get(name)?.forEach((f) => { try { f(payload) } catch {} })
+}
+
+// ---- background playback ----
+// WebView audio dies when the app backgrounds; the background-mode plugin
+// pins a mediaPlayback foreground service so playback continues and shows
+// a persistent "Track is playing" notification.
+let bgConfigured = false
+async function bgSetEnabled(on) {
+  try {
+    if (on) {
+      if (!bgConfigured) {
+        await BackgroundMode.setSettings({
+          title: 'Track',
+          text: 'Playing in the background',
+          silent: false,
+          hidden: false,
+          icon: 'ic_launcher',
+          closeIcon: 'ic_launcher',
+          channelName: 'Playback',
+          channelDescription: 'Keeps your music playing'
+        }).catch(() => {})
+        bgConfigured = true
+      }
+      // Android 13+ hides the notification without this — request once
+      BackgroundMode.requestNotificationsPermission().catch(() => {})
+      await BackgroundMode.enable()
+    } else {
+      await BackgroundMode.disable().catch(() => {})
+    }
+  } catch {}
 }
 
 // ---------- storage ----------
@@ -309,6 +340,12 @@ async function resolve(id, url, fresh, priority = 'high') {
   return { ...value, url: streamUrl }
 }
 
+// fire-and-forget queue prefetch — the backend answers 202 immediately and
+// resolves at LOW priority in the background; errors are the backend's to log
+function prefetch(id, url) {
+  cloudFetch('/v1/prefetch', { method: 'POST', body: { id: String(id || '').slice(0, 200), url: String(url || '').slice(0, 2000) }, retry: false }).catch(() => {})
+}
+
 async function search(query, source = 'all', limit = 12) {
   const n = Math.min(Math.max(Number(limit) || 12, 1), 30)
   const j = await cloudFetch('/v1/search', {
@@ -361,7 +398,7 @@ const ALBUM_TTL = 6 * 60 * 60 * 1000
 async function deezerGet(p) {
   const r = await fetch(DEEZER + p, {
     signal: AbortSignal.timeout(8000),
-    headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14) Track/0.12.7' }
+    headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14) Track/0.12.12' }
   })
   if (!r.ok) throw new Error('deezer http ' + r.status)
   const j = await r.json()
@@ -515,7 +552,7 @@ const cleanLyric = (s) => (s || '')
 const compactMeta = (s) => cleanLyric(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 
 async function tryJsonLyrics(u) {
-  const r = await fetch(u, { headers: { 'User-Agent': 'Track/0.12.7 (iOS)' }, signal: AbortSignal.timeout(8000) })
+  const r = await fetch(u, { headers: { 'User-Agent': 'Track/0.12.12 (iOS)' }, signal: AbortSignal.timeout(8000) })
   if (!r.ok) return null
   return r.json()
 }
@@ -696,10 +733,20 @@ window.polaris = {
   albumPage,
   albumPreheat,
   resolve,
+  prefetch,
   related,
   cancelSearch,
   lyrics: (title, artist, album, duration) => getLyrics(title, artist, album, duration),
   setupYtdlp: () => Promise.resolve({ ok: true, installed: true }),
+  ytAccount: {
+    status: () => cloudFetch('/v1/ytaccount'),
+    link: (cookies) => cloudFetch('/v1/ytaccount', { method: 'POST', body: { cookies: String(cookies || '') } }),
+    unlink: () => cloudFetch('/v1/ytaccount', { method: 'DELETE' })
+  },
+  bgMode: {
+    setEnabled: (on) => bgSetEnabled(!!on),
+    enabled: () => BackgroundMode.isEnabled().then((r) => r.enabled).catch(() => false)
+  },
   sync: {
     status: () => Promise.resolve(syncStatus()),
     login: syncLogin,

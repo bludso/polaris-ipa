@@ -1,6 +1,11 @@
 // playback engine outside React state — position ticks must never re-render the app tree.
 // two elements: `audio` is the live one, `standby` preloads the next stream so a
 // track switch is an element swap, not a fetch.
+// Chromium (desktop Electron + Android WebView) cannot play HLS manifests —
+// only iOS WKWebView gets native m3u8. The backend prefers direct audio, but
+// when a video is HLS-only the result is tagged and refused here with a clear
+// error instead of a silent MEDIA_ERR_SRC_NOT_SUPPORTED.
+const CAN_HLS = /iphone|ipad|ipod/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : '')
 let a = new Audio()
 let b = new Audio()
 let vol = 0.8
@@ -204,6 +209,9 @@ function assertStreamUrl(url, track) {
   if (!/^https?:\/\//i.test(url)) {
     throw new Error(`invalid stream url for "${track?.title || track?.id || '?'}": ${String(url).slice(0, 120)}`)
   }
+  if (!CAN_HLS && /\.m3u8($|\?)/i.test(url)) {
+    throw new Error(`hls-only stream for "${track?.title || track?.id || '?'}" — this device has no HLS support`)
+  }
   return url
 }
 
@@ -211,6 +219,9 @@ function assertStreamUrl(url, track) {
 export async function standbyLoad(track, { fresh = false, priority = 'high' } = {}) {
   const seq = ++loadSeq
   const res = await resolveCached(track, { priority, fresh })
+  if (!CAN_HLS && (res?.hls || /^m3u8/.test(res?.protocol || ''))) {
+    throw new Error(`hls-only stream for "${track?.title || track?.id || '?'}" — this device has no HLS support`)
+  }
   const url = assertStreamUrl(res?.url, track)
   if (seq !== loadSeq) return { url, res, ready: false, stale: true }
   const el = audio === a ? b : a
@@ -253,4 +264,28 @@ export function takeover(trackId) {
 
 export function standbyHolds(trackId) {
   return standbyId === trackId
+}
+
+// long-pause recovery: the idle stream connection dies server-side while
+// paused (googlevideo/proxy closes it), leaving the element in error state.
+// Reload at the saved position — cached URL first, fresh resolve when the
+// cache expired. Returns false when a newer load superseded this one.
+export async function resumeAfterError(track, position) {
+  const { url, stale } = await standbyLoad(track, { priority: 'high' })
+  if (stale) return false
+  if (standbyHolds(track.id) && takeover(track.id)) {
+    audio.currentTime = Math.max(0, position)
+  } else {
+    audio.pause()
+    audio.src = url
+    audio.load()
+    await new Promise((resolve) => {
+      if (audio.readyState >= 1) return resolve()
+      audio.addEventListener('loadedmetadata', resolve, { once: true })
+      setTimeout(resolve, 4000)
+    })
+    audio.currentTime = Math.max(0, position)
+  }
+  await audio.play()
+  return true
 }

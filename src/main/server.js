@@ -10,7 +10,7 @@ const clients = new Set()
 
 // media endpoints proxy to the Polaris cloud backend — the LAN server never
 // runs local yt-dlp for search/resolve, by design (songs-only, no fallback)
-const CLOUD_BASE = 'https://92-6-59-218.nip.io'
+const CLOUD_BASE = 'https://92-5-175-78.nip.io'
 
 async function cloudPost(p, body) {
   let res

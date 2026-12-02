@@ -11,7 +11,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-6-59-218.nip.io"
+        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-5-175-78.nip.io"
       }
     },
     "preview": {
@@ -20,7 +20,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-6-59-218.nip.io"
+        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-5-175-78.nip.io"
       }
     },
     "production": {
@@ -29,13 +29,13 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-6-59-218.nip.io"
+        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-5-175-78.nip.io"
       }
     },
     "ios_internal": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-6-59-218.nip.io"
+        "EXPO_PUBLIC_POLARIS_API_URL": "https://92-5-175-78.nip.io"
       }
     }
   },

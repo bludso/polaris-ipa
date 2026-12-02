@@ -15,9 +15,11 @@ function usePlaybackFrame(callback, interval = 0) {
 
   useEffect(() => {
     let frame = 0
+    let dead = false
     let lastPosition = NaN
     let lastDuration = NaN
     const update = () => {
+      if (dead) return
       const state = readPlaybackFrame()
       if (state.duration !== lastDuration || Math.abs(state.position - lastPosition) >= interval) {
         lastPosition = state.position
@@ -27,7 +29,7 @@ function usePlaybackFrame(callback, interval = 0) {
       frame = requestAnimationFrame(update)
     }
     frame = requestAnimationFrame(update)
-    return () => cancelAnimationFrame(frame)
+    return () => { dead = true; cancelAnimationFrame(frame) }
   }, [interval])
 }
 
@@ -71,13 +73,16 @@ export function PlaybackSeek({ onSeek, lyrics = false, fallbackDuration = 0 }) {
     if (fillRef.current) fillRef.current.style.transform = `scaleX(${progress})`
     if (knobRef.current) knobRef.current.style.transform = `translate(-50%, -50%) translateX(${progress * widthRef.current}px)`
     const percent = String(Math.round(progress * 100))
-    if (barRef.current?.getAttribute('aria-valuenow') !== percent) barRef.current.setAttribute('aria-valuenow', percent)
+    const bar = barRef.current
+    if (bar && bar.getAttribute('aria-valuenow') !== percent) bar.setAttribute('aria-valuenow', percent)
     setText(currentRef.current, formatTime(position))
     setText(totalRef.current, formatTime(duration))
   })
 
   const seekFromEvent = (event) => {
-    const rect = barRef.current.getBoundingClientRect()
+    const bar = barRef.current
+    if (!bar) return
+    const rect = bar.getBoundingClientRect()
     const progress = clamp((event.clientX - rect.left) / rect.width, 0, 1)
     onSeek(progress * durationRef.current)
   }
@@ -141,6 +146,8 @@ export function LyricText({ lines, onSeek }) {
   const activeRef = useRef(-1)
   const lineRefs = useRef([])
   const wordRefs = useRef([])
+  const scrollerRef = useRef(null)
+  const lastPosRef = useRef(0)
 
   const paintLine = (lineIndex, position) => {
     const line = lines[lineIndex]
@@ -154,14 +161,38 @@ export function LyricText({ lines, onSeek }) {
     })
   }
 
+  // new lyric set (track change): drop stale element refs, reset scroll
+  useEffect(() => {
+    lineRefs.current = []
+    wordRefs.current = []
+    activeRef.current = -1
+    lastPosRef.current = 0
+    setActiveIdx(-1)
+    if (scrollerRef.current) scrollerRef.current.scrollTop = 0
+  }, [lines])
+
   usePlaybackFrame(({ position }) => {
     const next = activeLineIndex(lines, position)
+    const jump = Math.abs(position - lastPosRef.current) > 1.5
+    lastPosRef.current = position
     if (next !== activeRef.current) {
       activeRef.current = next
       setActiveIdx(next)
-      return
     }
     paintLine(activeRef.current, position)
+    // eased per-frame scroll toward the active line — no competing
+    // scrollIntoView animations; seeks/track changes snap instead of crawling
+    const scroller = scrollerRef.current
+    const lineEl = lineRefs.current[next]
+    if (scroller && lineEl) {
+      const target = lineEl.offsetTop - (scroller.clientHeight - lineEl.offsetHeight) / 2
+      if (jump) {
+        scroller.scrollTop = target
+      } else {
+        const diff = target - scroller.scrollTop
+        if (Math.abs(diff) > 0.5) scroller.scrollTop += diff * 0.1
+      }
+    }
   })
 
   useEffect(() => {
@@ -171,15 +202,17 @@ export function LyricText({ lines, onSeek }) {
       line?.classList.toggle('past', index < activeIdx)
     })
     for (let index = 0; index < lines.length; index++) paintLine(index, readPlaybackFrame().position)
-    lineRefs.current[activeIdx]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [activeIdx, lines])
 
   return (
-    <div className="lyrics-lines">
+    <>
       {lines.map((line, lineIndex) => (
         <div
           key={`${line.time}-${lineIndex}`}
-          ref={(element) => { lineRefs.current[lineIndex] = element }}
+          ref={(element) => {
+            lineRefs.current[lineIndex] = element
+            if (!scrollerRef.current && element) scrollerRef.current = element.closest('.lyrics-scroll')
+          }}
           className={`lyric-line ${lineIndex === activeIdx ? 'active' : ''} ${lineIndex < activeIdx ? 'past' : ''}`}
           role="button"
           tabIndex={0}
@@ -200,6 +233,6 @@ export function LyricText({ lines, onSeek }) {
           ))}
         </div>
       ))}
-    </div>
+    </>
   )
 }

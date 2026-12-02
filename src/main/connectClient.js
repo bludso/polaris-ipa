@@ -24,8 +24,8 @@ let stopping = false
 // Accounts, sync and playback state live on the Polaris cloud backend only.
 // No localhost, no http, no port fallback — rooms still use the embedded LAN
 // server, but nothing account-related ever touches 127.0.0.1.
-const CLOUD_BASE = 'https://92-6-59-218.nip.io'
-const CLOUD_WS = 'wss://92-6-59-218.nip.io/sync'
+const CLOUD_BASE = 'https://92-5-175-78.nip.io'
+const CLOUD_WS = 'wss://92-5-175-78.nip.io/sync'
 const BASE = () => CLOUD_BASE
 
 function storeFile() {
@@ -123,8 +123,30 @@ async function cloudSearchAlbums(query, limit) {
   return cloudSearch(query, 'youtube', limit, null, { songsOnly: false })
 }
 
+// fire-and-forget queue prefetch — the backend answers 202 immediately and
+// resolves at LOW priority in the background; errors are the backend's to log
+function cloudPrefetch(id, url) {
+  api('POST', '/v1/prefetch', {
+    id: String(id || '').slice(0, 200),
+    url: String(url || '').slice(0, 2000)
+  }, false).catch(() => {})
+}
+
 function maskUrl(u) {
   return String(u || '').replace(/([?&](sig|lsig|expire|ei|ip|ipbits|mn|ms|mv|pl|sp|itag|source|requiressl|xpc|alr|c|id|rn|rbuf|keepalive|ratebypass|initcwndbps|lmt|mt|range)=)[^&]*/gi, '$1…')
+}
+
+// ---- linked YouTube account (server-wide cookies.txt) ----
+function ytAccountStatus() {
+  return api('GET', '/v1/ytaccount')
+}
+
+function ytAccountLink(cookies) {
+  return api('POST', '/v1/ytaccount', { cookies: String(cookies || '') })
+}
+
+function ytAccountUnlink() {
+  return api('DELETE', '/v1/ytaccount')
 }
 
 // a resolve value's url must be an absolute stream URL on CLOUD_BASE before
@@ -299,6 +321,7 @@ function setPort(p) { port = p }
 module.exports = {
   boot, setPort, login, register, logout, refresh,
   sendState, sendCommand, transfer, status, api,
-  cloudSearch, cloudSearchAlbums, cloudResolve, cancelCloudSearch,
+  cloudSearch, cloudSearchAlbums, cloudResolve, cancelCloudSearch, cloudPrefetch,
+  ytAccountStatus, ytAccountLink, ytAccountUnlink,
   getDeviceId, disconnectWs
 }

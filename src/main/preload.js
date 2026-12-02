@@ -37,8 +37,14 @@ contextBridge.exposeInMainWorld('polaris', {
   albumPreheat: (albumId, title, artist) => ipcRenderer.invoke('album:preheat', albumId, title, artist),
   related: (id, limit) => ipcRenderer.invoke('related', id, limit),
   resolve: (id, url, fresh, priority) => ipcRenderer.invoke('resolve', id, url, fresh, priority),
+  prefetch: (id, url) => ipcRenderer.invoke('prefetch', id, url),
   lyrics: (title, artist, album, duration) => ipcRenderer.invoke('lyrics', title, artist, album, duration),
   setupYtdlp: () => ipcRenderer.invoke('setup:ytdlp'),
+  ytAccount: {
+    status: () => ipcRenderer.invoke('ytaccount:status'),
+    link: () => ipcRenderer.invoke('ytaccount:link'),
+    unlink: () => ipcRenderer.invoke('ytaccount:unlink')
+  },
   rpc: {
     setEnabled: (on, clientId) => ipcRenderer.invoke('rpc:set', on, clientId),
     activity: (act) => ipcRenderer.invoke('rpc:activity', act),

@@ -8,6 +8,7 @@ const { PORT } = require('./config')
 const { attach, setDevicesProvider } = require('./accountApi')
 const { attachSync } = require('./syncHub')
 const { attachMedia } = require('./mediaApi')
+const { attach: attachYtAccount } = require('./ytAccount')
 
 const app = express()
 app.disable('x-powered-by')
@@ -19,6 +20,8 @@ app.use((req, res, next) => {
   res.set('Access-Control-Allow-Origin', '*')
   res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
   res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
+  // range fetches on /v1/stream read these from JS — unreadable without expose
+  res.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type')
   if (req.method === 'OPTIONS') return res.sendStatus(204)
   next()
 })
@@ -29,6 +32,7 @@ app.get('/health', (req, res) => {
 
 attach(app)
 attachMedia(app)
+attachYtAccount(app)
 
 const server = http.createServer(app)
 const wss = new WebSocketServer({ server })

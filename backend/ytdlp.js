@@ -58,6 +58,9 @@ async function ensureBinary() {
 // strict fast-fail cap: a stalled or challenged resolve must die in 15-20s,
 // never hang for minutes. SIGTERM lands at the cap, SIGKILL 1.5s later.
 const RUN_TIMEOUT = 18000
+// resolve() pays a PO-token mint cost (~18s) on the first lookup of a video
+// when a pot provider is installed, so the resolve lane gets a longer cap.
+const RESOLVE_TIMEOUT = Number(process.env.POLARIS_RESOLVE_TIMEOUT_MS) || 60000
 
 // concurrency gate: never more than 3 yt-dlp processes at once — parallel
 // searches/resolves/prefetches on the VM were the 502 spike source.
@@ -145,6 +148,7 @@ function runOnce(args, timeoutMs, signal) {
     let err = ''
     let done = false
     let killed = false
+    let exitCode = null
     let forceKill = null
     const child = spawn(bin, args, { windowsHide: true })
     const finish = (error, value) => {
@@ -154,8 +158,18 @@ function runOnce(args, timeoutMs, signal) {
       clearTimeout(forceKill)
       signal?.removeEventListener('abort', onAbort)
       const ms = Date.now() - startedAt
-      if (ms >= 10000) console.error(`[yt-dlp] slow run ${ms}ms: ${target}${error ? ' -> ' + error.message : ''}`)
-      if (error && err) console.error(`[yt-dlp] stderr tail: ${err.trim().split('\n').slice(-3).join(' | ')}`)
+      if (error) {
+        console.error(`[yt-dlp] failed exit=${exitCode ?? '?'} ${ms}ms args=${args.join(' ').slice(0, 220)}`)
+        if (err) {
+          const tail = err.trim().split('\n').slice(-5).join(' | ').slice(0, 600)
+          console.error(`[yt-dlp] stderr tail: ${tail}`)
+          if (CHALLENGE_RE.test(err)) {
+            console.error('[yt-dlp] bot-challenge in stderr — datacenter IP or missing PO token provider; resolve retries with fallback clients')
+          }
+        }
+      } else if (ms >= 10000) {
+        console.error(`[yt-dlp] slow run ${ms}ms: ${target}`)
+      }
       if (error) reject(error)
       else resolve(value)
     }
@@ -182,9 +196,13 @@ function runOnce(args, timeoutMs, signal) {
     child.stderr.on('data', (d) => { err += d })
     child.on('error', (e) => finish(e))
     child.on('close', (code) => {
-      if (code === 0) finish(null, out)
+      if (code === 0) { exitCode = 0; finish(null, out) }
       else if (killed) return // finish() already ran on the timer
-      else finish(new Error(err.trim() || `yt-dlp exit ${code}`))
+      else {
+        exitCode = code
+        const tail = err.trim().split('\n').slice(-5).join(' | ').slice(0, 600)
+        finish(new Error(tail || `yt-dlp exit ${code}`))
+      }
     })
   })
 }
@@ -198,6 +216,50 @@ const COMMON_ARGS = [
   '--extractor-args', 'youtube:player_client=web_safari,tv,default;-1',
   '--socket-timeout', '10', '--retries', '2'
 ]
+
+// resolve() fetches the player response, so it is the only path that trips
+// YouTube's bot check. On datacenter IPs web_safari/tv players come back
+// "The page needs to be reloaded." or HTTP 403. The resolve chain below is
+// server-safe: `default` (web) carries PO tokens when a provider
+// (bgutil-ytdlp-pot-provider) is installed, android_vr and web_embedded need
+// no PO token and are the standard server-side fallbacks. Override per-VM
+// with POLARIS_YTDLP_CLIENTS / POLARIS_YTDLP_FALLBACK_CLIENTS.
+const RESOLVE_CLIENTS = process.env.POLARIS_YTDLP_CLIENTS || 'default,android_vr,web_embedded'
+const RESOLVE_FALLBACK_CLIENTS = process.env.POLARIS_YTDLP_FALLBACK_CLIENTS || 'android_vr,web_embedded,tv_embedded'
+// bgutil POT server (youtubepot-bgutilhttp plugin). Empty string disables the
+// arg entirely; on hosts without the plugin yt-dlp ignores unknown namespaces.
+const POT_BASEURL = process.env.POLARIS_POT_BASEURL || 'http://127.0.0.1:4416'
+
+// linked YouTube account cookies (Netscape cookies.txt, set via /v1/ytaccount)
+// ride every run when present — account rate limits and member-only access
+const COOKIES_PATH = process.env.POLARIS_YT_COOKIES_PATH || path.join(DATA_DIR, 'yt-cookies.txt')
+const cookiesArgs = () => (fs.existsSync(COOKIES_PATH) ? ['--cookies', COOKIES_PATH] : [])
+
+function resolveArgs(target, clients, format) {
+  return [
+    '--no-warnings', '--no-playlist', '--no-check-certificate',
+    '--extractor-args', `youtube:player_client=${clients}`,
+    ...(POT_BASEURL ? ['--extractor-args', `youtubepot-bgutilhttp:base_url=${POT_BASEURL}`] : []),
+    ...cookiesArgs(),
+    '--socket-timeout', '10', '--retries', '2',
+    '-4', // force IPv4 — datacenter IPv6 egress gets flagged more often
+    '-j', '--no-playlist',
+    '-f', format,
+    target
+  ]
+}
+
+// Electron (desktop) and the Android WebView have no native HLS support — an
+// m3u8 URL on those clients dies as MEDIA_ERR_SRC_NOT_SUPPORTED. Prefer direct
+// m4a/webm audio and progressive mp4; only fall back to the loose selector
+// (which may yield HLS) when a video has no non-HLS format at all. The result
+// is tagged with its protocol so clients can refuse it with a clear error
+// instead of a decode failure.
+const STRICT_AUDIO = 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[protocol!=m3u8_native][protocol!=m3u8]/best[protocol!=m3u8_native][protocol!=m3u8]'
+const LOOSE_AUDIO = 'bestaudio/best'
+const FORMAT_UNAVAILABLE_RE = /requested format is not available/i
+
+const CHALLENGE_RE = /page needs to be reloaded|sign in to confirm|not a bot|HTTP Error 403|status code 403/i
 
 function fmtDuration(seconds) {
   if (!seconds || !isFinite(seconds)) return ''
@@ -313,7 +375,7 @@ async function search(query, source = 'all', limit = 12, requestId, opts = {}) {
       try {
         // flat-playlist returns lightweight per-item metadata for ytsearchN in
         // one pass — no per-video extraction; quiet keeps the JSON line clean
-        const out = await run([...COMMON_ARGS, '-j', '--flat-playlist', '--skip-download', '--quiet', t.q], RUN_TIMEOUT, controller.signal, { priority })
+        const out = await run([...COMMON_ARGS, ...cookiesArgs(), '-j', '--flat-playlist', '--skip-download', '--quiet', t.q], RUN_TIMEOUT, controller.signal, { priority })
         const rows = parseLines(out).map((e) => normalize(e, t.src))
         return { source: t.src, rows: songsOnly ? rows.filter(isSong) : rows }
       } catch (error) {
@@ -551,13 +613,37 @@ async function resolve(id, url, fresh = false, opts = {}) {
   const ctrl = new AbortController()
   const entry = { priority, ctrl, settled: false, task: null }
   entry.task = (async () => {
-    const out = await run([
-      ...COMMON_ARGS, '-j', '--no-playlist',
-      // mobile-first audio: m4a decodes natively on iOS WKWebView and
-      // Android WebView; bestaudio covers the rest before the muxed fallback
-      '-f', 'bestaudio[ext=m4a]/bestaudio/best',
-      target
-    ], RUN_TIMEOUT, ctrl.signal, { priority })
+    // try the primary client chain, then the no-PO-token fallback chain —
+    // one retry, never a loop; aborts still propagate immediately. Within a
+    // chain, the strict non-HLS selector runs first and the loose selector
+    // only retries when the video has no non-HLS format at all.
+    let out = null
+    let usedLoose = false
+    let lastErr = null
+    const attempts = [RESOLVE_CLIENTS, RESOLVE_FALLBACK_CLIENTS]
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        try {
+          out = await run(resolveArgs(target, attempts[i], STRICT_AUDIO), RESOLVE_TIMEOUT, ctrl.signal, { priority })
+        } catch (error) {
+          if (error.name === 'AbortError' || ctrl.signal.aborted) throw error
+          if (!FORMAT_UNAVAILABLE_RE.test(String(error?.message || ''))) throw error
+          // no direct-audio format exists for this video — retry loose and
+          // tag the result so clients can refuse HLS instead of failing decode
+          console.error(`[yt-dlp] no non-HLS format for ${key} — retrying loose selector`)
+          usedLoose = true
+          out = await run(resolveArgs(target, attempts[i], LOOSE_AUDIO), RESOLVE_TIMEOUT, ctrl.signal, { priority })
+        }
+        break
+      } catch (error) {
+        lastErr = error
+        if (error.name === 'AbortError' || ctrl.signal.aborted) throw error
+        if (i < attempts.length - 1) {
+          console.error(`[yt-dlp] resolve clients "${attempts[i]}" failed for ${key} — retrying with "${attempts[i + 1]}"`)
+        }
+      }
+    }
+    if (!out) throw lastErr
     const e = JSON.parse(out.trim().split('\n').pop())
     const meta = normalize(e, target.includes('soundcloud') ? 'soundcloud' : 'youtube')
     // resolve is for songs — refuse long-form video and non-song uploads so a
@@ -571,11 +657,17 @@ async function resolve(id, url, fresh = false, opts = {}) {
     const chosen = e.requested_formats?.[0] || e
     const direct = chosen.url || e.url || (e.formats?.find((f) => f.url)?.url)
     if (!direct) throw new Error('no audio url resolved')
+    const protocol = chosen.protocol || e.protocol || ''
+    if (/^m3u8/.test(protocol)) {
+      console.error(`[yt-dlp] resolve ${key} returned HLS (${protocol}) — clients without native HLS will refuse it`)
+    }
     const value = {
       track: meta,
       url: direct,
       // format extension for the stream proxy's Content-Type fallback
       ext: chosen.ext || e.ext || (chosen.url?.includes('mime=audio/mp4') ? 'm4a' : ''),
+      protocol,
+      hls: /^m3u8/.test(protocol) || /\.m3u8($|\?)/i.test(direct),
       expiresAt: Date.now() + RESOLVE_TTL
     }
     cacheValue(resolveCache, key, { value, expiresAt: value.expiresAt }, 200)
@@ -593,14 +685,14 @@ async function resolve(id, url, fresh = false, opts = {}) {
 // cache-first accessor for the audio stream proxy — returns the raw upstream
 // URL (googlevideo etc.) that /v1/stream must relay to the client. The URL is
 // bound to THIS server's IP, so clients can never fetch it directly.
-async function streamSource(idOrUrl) {
+async function streamSource(idOrUrl, fresh = false) {
   await ensureBinary().catch(() => {})
   const vid = videoIdOf(idOrUrl)
   const key = vid || String(idOrUrl || '')
   const cached = resolveCache.get(key)
-  if (cached && cached.expiresAt > Date.now()) return cached.value
-  const fresh = await resolve(vid, key !== vid ? String(idOrUrl) : undefined)
-  return fresh
+  if (!fresh && cached && cached.expiresAt > Date.now()) return cached.value
+  const value = await resolve(vid, key !== vid ? String(idOrUrl) : undefined, fresh)
+  return value
 }
 
 module.exports = { search, cancelSearch, resolve, related, ensureBinary, getBinary, fmtDuration, streamSource }
