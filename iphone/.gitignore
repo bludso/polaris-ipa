@@ -1,2 +1,4 @@
-ios/
+# only the generated Capacitor project at iphone/ios — the leading slash
+# anchors the pattern so custom-plugins/*/ios source dirs still commit
+/ios/
 node_modules/
