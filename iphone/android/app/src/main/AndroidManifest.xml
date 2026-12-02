@@ -21,6 +21,13 @@
             android:foregroundServiceType="mediaPlayback"
             tools:replace="android:foregroundServiceType" />
 
+        <!-- media-style notification with prev/play/next + seek bar -->
+        <service
+            android:name="com.polaris.mediacontrols.MediaControlService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:name=".MainActivity"
@@ -50,4 +57,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 14+: a mediaPlayback foreground service needs its own
+         permission or startForeground throws SecurityException
+         (validateForegroundServiceType) and the service crashes -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 </manifest>

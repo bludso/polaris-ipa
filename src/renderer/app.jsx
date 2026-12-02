@@ -121,6 +121,7 @@ function App({ account, onAccountChange }) {
   // auto-play the paused track); just flag a reload for the next resume
   const pausedAtRef = useRef(0)
   const resumeNeedsReloadRef = useRef(false)
+  const bgFirstRunRef = useRef(true)
   // single-retry guard: a failed track gets exactly ONE fresh resolve, then it
   // is failed for good (actionable error state) — no silent multi-minute loops
   const FRESH_RESOLVE_TIMEOUT = 20000
@@ -305,6 +306,12 @@ function App({ account, onAccountChange }) {
   useEffect(() => {
     const bg = window.polaris?.bgMode
     if (!bg) return
+    // fresh boot starts with playing=false — skip that first disable so a
+    // relaunch (e.g. tapping the notification) can't kill a live service
+    if (bgFirstRunRef.current) {
+      bgFirstRunRef.current = false
+      if (!playing) return
+    }
     bg.setEnabled(!!playing).catch(() => {})
   }, [playing])
 
@@ -561,6 +568,60 @@ function App({ account, onAccountChange }) {
     audio.currentTime = t
     broadcast({ kind: 'seek', position: t })
   }, [])
+
+  // ---- media notification (mobile) ----
+  // native notification buttons dispatch 'polaris:mediacontrol' — apply them
+  useEffect(() => {
+    const mc = window.polaris?.mediaControls
+    if (!mc) return
+    const onControl = (ev) => {
+      const d = ev.detail || {}
+      switch (d.action) {
+        case 'play':
+          if (!playingRef.current) togglePlay()
+          break
+        case 'pause':
+          if (playingRef.current) togglePlay()
+          break
+        case 'next':
+          playNext()
+          break
+        case 'previous':
+          playPrev()
+          break
+        case 'seek':
+          if (typeof d.position === 'number') seek(d.position)
+          break
+      }
+    }
+    window.addEventListener('polaris:mediacontrol', onControl)
+    return () => window.removeEventListener('polaris:mediacontrol', onControl)
+  }, [togglePlay, playNext, playPrev, seek])
+
+  // push track + playback state into the native notification
+  useEffect(() => {
+    const mc = window.polaris?.mediaControls
+    if (!mc) return
+    const tick = getTick()
+    const dur = tick.duration || Number(current?.seconds) || Number(current?.duration) || 0
+    if (current) {
+      mc.updateTrack({ title: current.title || '', artist: current.artist || '', art: current.thumb || '', duration: dur })
+    }
+    mc.updateState({ playing: !!playing, position: tick.position, duration: dur })
+    if (playing) mc.start()
+  }, [current?.id, playing])
+
+  // keep the seek bar moving while playing
+  useEffect(() => {
+    if (!playing) return
+    const mc = window.polaris?.mediaControls
+    if (!mc) return
+    const id = setInterval(() => {
+      const t = getTick()
+      mc.updateState({ playing: true, position: t.position, duration: t.duration })
+    }, 1000)
+    return () => clearInterval(id)
+  }, [playing])
 
   const volumeRef = useRef(volume); volumeRef.current = volume
   const changeVolume = useCallback((v) => {

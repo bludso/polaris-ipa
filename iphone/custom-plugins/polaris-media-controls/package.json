@@ -1,0 +1,18 @@
+{
+  "name": "@polaris/media-controls",
+  "version": "1.0.0",
+  "description": "Lock-screen and Control Center media controls for Track",
+  "main": "index.js",
+  "license": "MIT",
+  "repository": {
+    "url": "https://github.com/bludso/polaris-ipa.git"
+  },
+  "author": {
+    "name": "Polaris"
+  },
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    }
+  }
+}

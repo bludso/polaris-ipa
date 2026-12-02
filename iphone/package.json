@@ -17,6 +17,7 @@
     "@capacitor/core": "^6.2.0",
     "@capacitor/ios": "^6.2.0",
     "@capacitor/preferences": "^6.0.4",
+    "@polaris/media-controls": "file:./custom-plugins/polaris-media-controls",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

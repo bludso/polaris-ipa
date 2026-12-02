@@ -10,6 +10,7 @@
 // without it window.Capacitor.Plugins.Preferences is never populated.
 import '@capacitor/preferences'
 import { BackgroundMode } from '@anuradev/capacitor-background-mode'
+import { registerPlugin } from '@capacitor/core'
 
 const VERSION = '0.12.12'
 const IS_ANDROID = /Android/i.test(navigator.userAgent || '')
@@ -44,21 +45,67 @@ async function bgSetEnabled(on) {
           title: 'Track',
           text: 'Playing in the background',
           silent: false,
-          hidden: false,
+          // the media notification carries the controls; demote this
+          // keep-alive entry so the shade shows one player, not two
+          hidden: true,
           icon: 'ic_launcher',
           closeIcon: 'ic_launcher',
           channelName: 'Playback',
-          channelDescription: 'Keeps your music playing'
+          channelDescription: 'Keeps your music playing',
+          // the plugin only keeps the WebView awake on background if this is
+          // set — default false means audio still dies when the app stops
+          disableWebViewOptimization: true
         }).catch(() => {})
         bgConfigured = true
       }
       // Android 13+ hides the notification without this — request once
       BackgroundMode.requestNotificationsPermission().catch(() => {})
       await BackgroundMode.enable()
+      // the plugin's onStop gate bails entirely unless the app is exempt
+      // from battery optimizations — ask once, then the service can start
+      const bat = await BackgroundMode.checkBatteryOptimizations().catch(() => null)
+      if (bat && !bat.disabled) {
+        await BackgroundMode.requestDisableBatteryOptimizations().catch(() => {})
+      }
     } else {
       await BackgroundMode.disable().catch(() => {})
     }
   } catch {}
+}
+
+// ---- media notification controls (native Android service, iOS no-op) ----
+// The native MediaControlService renders the player notification (prev /
+// play-pause / next + seek bar). Button presses come back as 'control'
+// events and are re-dispatched to the renderer as 'polaris:mediacontrol'.
+const MediaControls = registerPlugin('PolarisMediaControls')
+try {
+  MediaControls.addListener('control', (e) => {
+    window.dispatchEvent(new CustomEvent('polaris:mediacontrol', { detail: e || {} }))
+  }).catch(() => {})
+} catch {}
+function mcSafe(p) {
+  return p.catch(() => {})
+}
+function mcStart() {
+  return mcSafe(MediaControls.start())
+}
+function mcUpdateTrack(track) {
+  return mcSafe(MediaControls.updateTrack({
+    title: String(track?.title || ''),
+    artist: String(track?.artist || ''),
+    art: String(track?.art || ''),
+    duration: Number(track?.duration || 0)
+  }))
+}
+function mcUpdateState(state) {
+  return mcSafe(MediaControls.updateState({
+    playing: !!state?.playing,
+    position: Number(state?.position || 0),
+    duration: Number(state?.duration || 0)
+  }))
+}
+function mcStop() {
+  return mcSafe(MediaControls.stop())
 }
 
 // ---------- storage ----------
@@ -746,6 +793,12 @@ window.polaris = {
   bgMode: {
     setEnabled: (on) => bgSetEnabled(!!on),
     enabled: () => BackgroundMode.isEnabled().then((r) => r.enabled).catch(() => false)
+  },
+  mediaControls: {
+    start: mcStart,
+    updateTrack: mcUpdateTrack,
+    updateState: mcUpdateState,
+    stop: mcStop
   },
   sync: {
     status: () => Promise.resolve(syncStatus()),
