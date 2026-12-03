@@ -445,8 +445,10 @@ function App({ account, onAccountChange }) {
     setPlaying(true)
     setResolving(true)
     try {
-      const { url, res } = await standbyLoad(track, { fresh: !!opts.fresh })
+      const { url, res, stale } = await standbyLoad(track, { fresh: !!opts.fresh, auto: !!opts.auto })
       if (playSeq !== playSeqRef.current) return
+      // a newer load owns the elements — bail silently, it will swap in
+      if (stale) return
       // a fresh retry whose 20s cap fired (or was skipped) must not resurrect
       if (opts.fresh && freshRetryRef.current !== track.id) return
       const t = { ...track, ...(res?.track || {}), streamId: track.id }
@@ -468,6 +470,16 @@ function App({ account, onAccountChange }) {
       try { await window.polaris.streamCache(t.id, url) } catch {}
       schedulePrefetch()
       refillRadio()
+      // server-side warm: the backend banks the next track's stream url at
+      // low priority, so the standby resolve later is a bank hit — the first
+      // resolve after idle is a 15-24s PO token mint and must never sit on
+      // the auto-advance path
+      const qw = queueRef.current
+      const wi = qw.findIndex((x) => x.id === track.id)
+      const wnxt = shuffleRef.current
+        ? qw.filter((x) => x.id !== track.id)[Math.floor(Math.random() * Math.max(1, qw.length - 1))]
+        : qw[wi + 1]
+      if (wnxt) { try { window.polaris.prefetch(wnxt.id, wnxt.url) } catch {} }
     } catch (e) {
       setPlaying(false)
       if (opts.fresh) {
@@ -504,13 +516,13 @@ function App({ account, onAccountChange }) {
           const qq = queueRef.current
           const ni = qq.findIndex((t) => t.id === cur?.id)
           const nxt = ni >= 0 ? qq[ni + 1] : undefined
-          if (nxt) playTrack(nxt)
+          if (nxt) playTrack(nxt, { auto: true })
           else setPlaying(false)
         })
         return
       }
     }
-    if (next && (!cur || next.id !== cur.id || repeatRef.current === 'all')) playTrack(next)
+    if (next && (!cur || next.id !== cur.id || repeatRef.current === 'all')) playTrack(next, { auto })
     else if (next && next.id === cur.id) { audio.currentTime = 0; audio.play() }
   }, [playTrack, refillRadio])
 

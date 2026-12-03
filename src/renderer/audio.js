@@ -70,6 +70,12 @@ export function getVolume() {
   return vol
 }
 
+const RESOLVE_TIMEOUT_MS = 12000
+const RESOLVE_RETRY_DELAY_MS = 4000
+const RESOLVE_MAX_RETRIES = 6
+
+const timeout = (ms, msg) => new Promise((_, reject) => setTimeout(() => reject(new Error(msg)), ms))
+
 // resolved stream URLs, cached by track id — replays start instantly
 const urlCache = new Map()
 const resolvePending = new Map()
@@ -215,10 +221,41 @@ function assertStreamUrl(url, track) {
   return url
 }
 
+// one resolve attempt, bounded — a hung fetch (iOS suspends background
+// fetches mid-flight) must never freeze the swap forever
+function resolveOnce(track, { priority, fresh }) {
+  return Promise.race([
+    resolveCached(track, { priority, fresh }),
+    timeout(RESOLVE_TIMEOUT_MS, 'resolve timed out')
+  ])
+}
+
+// auto-advance lane: retries until the network comes back instead of
+// erroring out of a backgrounded song change. Resolve failures leave the
+// pending/cache state clean, so each attempt re-drives from scratch.
+function resolveWithRetry(track, { priority, fresh, auto, isStale }) {
+  if (!auto) return resolveOnce(track, { priority, fresh })
+  let attempts = 0
+  return (async () => {
+    for (;;) {
+      if (isStale()) return null
+      attempts++
+      try {
+        return await resolveOnce(track, { priority, fresh })
+      } catch (e) {
+        if (isStale()) return null
+        if (attempts >= RESOLVE_MAX_RETRIES) throw e
+        await timeout(RESOLVE_RETRY_DELAY_MS, 'retry delay')
+      }
+    }
+  })()
+}
+
 // resolve + load this track onto the standby element; ready=true means swapping is instant
-export async function standbyLoad(track, { fresh = false, priority = 'high' } = {}) {
+export async function standbyLoad(track, { fresh = false, priority = 'high', auto = false } = {}) {
   const seq = ++loadSeq
-  const res = await resolveCached(track, { priority, fresh })
+  const res = await resolveWithRetry(track, { priority, fresh, auto, isStale: () => seq !== loadSeq })
+  if (res === null || seq !== loadSeq) return { url: null, res: null, ready: false, stale: true }
   if (!CAN_HLS && (res?.hls || /^m3u8/.test(res?.protocol || ''))) {
     throw new Error(`hls-only stream for "${track?.title || track?.id || '?'}" — this device has no HLS support`)
   }
@@ -254,6 +291,9 @@ export function takeover(trackId) {
   const next = audio === a ? b : a
   if (next.error) return false
   old.pause()
+  // a reused element must never carry the previous track's position into
+  // the new track (seek before HAVE_METADATA throws, so guard on readyState)
+  if (next.readyState >= 1) next.currentTime = 0
   a = next
   b = old
   standbyId = null
