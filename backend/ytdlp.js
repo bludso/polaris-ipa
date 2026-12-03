@@ -695,4 +695,48 @@ async function streamSource(idOrUrl, fresh = false) {
   return value
 }
 
-module.exports = { search, cancelSearch, resolve, related, ensureBinary, getBinary, fmtDuration, streamSource }
+// ---- playlist import ----
+// Flat-lists a YouTube or SoundCloud playlist URL in one pass. No isSong()
+// filter here: the caller pasted THEIR playlist and expects it back whole —
+// flat entries carry no duration anyway. Host gating happens in mediaApi.
+const PLAYLIST_CACHE_LIMIT = 20
+const PLAYLIST_TTL = 30 * 60 * 1000
+const playlistCache = new Map()
+const MAX_PLAYLIST_TRACKS = 200
+
+async function playlist(url) {
+  await ensureBinary().catch(() => {})
+  const key = String(url).trim()
+  const cached = playlistCache.get(key)
+  if (cached && cached.expiresAt > Date.now()) {
+    cacheValue(playlistCache, key, cached, PLAYLIST_CACHE_LIMIT)
+    return cached.value
+  }
+  if (cached) playlistCache.delete(key)
+
+  // COMMON_ARGS carries --no-playlist (it kills playlist extraction), so this
+  // builds its own args with --flat-playlist instead
+  const out = await run([
+    '--no-warnings', '--no-check-certificate',
+    '--extractor-args', 'youtube:player_client=web_safari,tv,default;-1',
+    '--socket-timeout', '10', '--retries', '2',
+    ...cookiesArgs(),
+    '--flat-playlist', '--skip-download', '--quiet', '-J', key
+  ], 90000, undefined, { priority: 'high' })
+  const meta = JSON.parse(out.trim() || '{}')
+  const rows = (meta.entries || []).slice(0, MAX_PLAYLIST_TRACKS)
+    // flat entries often lack extractor_key — let normalize() read the source
+    // off the entry's own URL, with extractor_key as the tiebreaker only
+    .map((e) => normalize(e, /soundcloud/i.test(e.extractor_key || '') ? 'soundcloud' : undefined))
+    .filter((t) => t.id)
+  const value = {
+    title: meta.title || '',
+    count: rows.length,
+    truncated: (meta.entries || []).length > MAX_PLAYLIST_TRACKS,
+    tracks: rows
+  }
+  cacheValue(playlistCache, key, { value, expiresAt: Date.now() + PLAYLIST_TTL }, PLAYLIST_CACHE_LIMIT)
+  return value
+}
+
+module.exports = { search, cancelSearch, resolve, related, playlist, ensureBinary, getBinary, fmtDuration, streamSource }

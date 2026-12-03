@@ -246,6 +246,7 @@ ipcMain.handle('album:preheat', (e, albumId, title, artist) => { warmAlbum(album
 ipcMain.handle('related', (e, id, limit) => ytdlp.related(id, limit))
 ipcMain.handle('resolve', (e, id, url, fresh, priority) => connect.cloudResolve(id, url, fresh, priority))
 ipcMain.handle('prefetch', (e, id, url) => connect.cloudPrefetch(id, url))
+ipcMain.handle('playlist', (e, url) => connect.cloudPlaylist(url))
 ipcMain.handle('lyrics', (e, title, artist, album, duration) => {
   const s = settings.get() || {}
   return lyrics.get(title, artist, album, duration, s.integrations?.geniusToken)

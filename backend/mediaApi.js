@@ -140,6 +140,25 @@ function attachMedia(app) {
     Readable.fromWeb(upstream.body).on('error', () => { try { res.destroy() } catch {} }).pipe(res)
   })
 
+  // playlist import — flat-lists a YouTube or SoundCloud playlist (or single
+  // track) URL into queue-shaped tracks. Host whitelist is the SSRF guard:
+  // yt-dlp's generic extractor would happily fetch anything, so only music
+  // hosts ever reach the binary.
+  const PLAYLIST_HOSTS = /^(www\.|m\.|music\.)?(youtube\.com|youtu\.be|soundcloud\.com|on\.soundcloud\.com)$/i
+  app.post('/v1/playlist', optionalAuth, async (req, res) => {
+    const url = String(req.body?.url || '').trim().slice(0, 2000)
+    if (!url) return res.status(400).json({ error: 'no playlist url' })
+    let host
+    try { host = new URL(url).host } catch { return res.status(400).json({ error: 'bad url' }) }
+    if (!PLAYLIST_HOSTS.test(host)) return res.status(400).json({ error: 'unsupported host — youtube and soundcloud playlists only' })
+    try {
+      res.json(await ytdlp.playlist(url))
+    } catch (e) {
+      console.error(`[polaris] playlist import failed url=${url.slice(0, 120)}: ${String(e?.message || e).slice(0, 300)}`)
+      res.status(502).json({ error: e.message })
+    }
+  })
+
   app.post('/v1/lyrics', optionalAuth, async (req, res) => {
     const title = String(req.body?.title || '').trim().slice(0, 300)
     const artist = String(req.body?.artist || '').trim().slice(0, 300)

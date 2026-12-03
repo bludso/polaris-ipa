@@ -5,12 +5,37 @@ import * as I from './icons'
 export default function QueuePanel() {
   const {
     queue, setQueueOpen, current, playing, playQueueAt, removeFromQueue, moveInQueue,
-    clearQueue, shuffle, repeat, setShuffle, setRepeat, openArtist, openTrackMenu
+    clearQueue, shuffle, repeat, setShuffle, setRepeat, openArtist, openTrackMenu,
+    addToQueue, notify
   } = useApp()
   const [closing, setClosing] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
   const [dragIndex, setDragIndex] = useState(-1)
   const [overIndex, setOverIndex] = useState(-1)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importUrl, setImportUrl] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
+  const [importError, setImportError] = useState('')
+
+  const doImport = async () => {
+    const url = importUrl.trim()
+    if (!url || importBusy) return
+    setImportBusy(true)
+    setImportError('')
+    try {
+      const result = await window.polaris.playlist(url)
+      const tracks = result?.tracks || []
+      if (!tracks.length) throw new Error('nothing in that playlist')
+      addToQueue(tracks)
+      notify(`imported ${tracks.length} tracks${result.truncated ? ' (capped at 200)' : ''}`)
+      setImportOpen(false)
+      setImportUrl('')
+    } catch (e) {
+      setImportError(String(e?.message || e).slice(0, 200))
+    } finally {
+      setImportBusy(false)
+    }
+  }
 
   const close = () => {
     if (closing) return
@@ -40,6 +65,9 @@ export default function QueuePanel() {
             {repeat === 'one' ? <I.RepeatOne size={14} /> : <I.Repeat size={14} />}
             {repeat === 'off' ? 'Repeat off' : repeat === 'all' ? 'Repeat all' : 'Repeat one'}
           </button>
+          <button className={`queue-chip ${importOpen ? 'active' : ''}`} onClick={() => { setImportOpen(!importOpen); setImportError('') }}>
+            <I.Link size={14} /> Import
+          </button>
           <button className={`queue-chip clear ${confirmClear ? 'confirm' : ''}`} disabled={!queue.length} onClick={() => {
             if (confirmClear) { clearQueue(); setConfirmClear(false) }
             else setConfirmClear(true)
@@ -47,6 +75,26 @@ export default function QueuePanel() {
             <I.Trash size={14} /> {confirmClear ? 'Confirm clear' : 'Clear'}
           </button>
         </div>
+
+        {importOpen && (
+          <div className="queue-import">
+            <input
+              className="queue-import-input"
+              type="url"
+              inputMode="url"
+              placeholder="YouTube or SoundCloud playlist URL"
+              value={importUrl}
+              autoFocus
+              onChange={(e) => setImportUrl(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') doImport() }}
+              disabled={importBusy}
+            />
+            <button className="queue-chip queue-import-go" onClick={doImport} disabled={importBusy || !importUrl.trim()}>
+              {importBusy ? 'Importing…' : 'Import'}
+            </button>
+            {importError && <div className="queue-import-error">{importError}</div>}
+          </div>
+        )}
 
         <div className="queue-scroll">
           {current && (

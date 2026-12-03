@@ -393,6 +393,12 @@ function prefetch(id, url) {
   cloudFetch('/v1/prefetch', { method: 'POST', body: { id: String(id || '').slice(0, 200), url: String(url || '').slice(0, 2000) }, retry: false }).catch(() => {})
 }
 
+// playlist import — the cloud flat-lists the URL (host-whitelisted there) and
+// hands back queue-shaped tracks
+async function playlist(url) {
+  return cloudFetch('/v1/playlist', { method: 'POST', body: { url: String(url || '').slice(0, 2000) } })
+}
+
 async function search(query, source = 'all', limit = 12) {
   const n = Math.min(Math.max(Number(limit) || 12, 1), 30)
   const j = await cloudFetch('/v1/search', {
@@ -781,6 +787,7 @@ window.polaris = {
   albumPreheat,
   resolve,
   prefetch,
+  playlist,
   related,
   cancelSearch,
   lyrics: (title, artist, album, duration) => getLyrics(title, artist, album, duration),

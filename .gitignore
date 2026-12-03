@@ -1,2 +1,4 @@
 node_modules/
 backend/cookies.txt
+backend/data/
+yt-dlp

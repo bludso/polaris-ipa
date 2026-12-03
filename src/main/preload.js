@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('polaris', {
   related: (id, limit) => ipcRenderer.invoke('related', id, limit),
   resolve: (id, url, fresh, priority) => ipcRenderer.invoke('resolve', id, url, fresh, priority),
   prefetch: (id, url) => ipcRenderer.invoke('prefetch', id, url),
+  playlist: (url) => ipcRenderer.invoke('playlist', url),
   lyrics: (title, artist, album, duration) => ipcRenderer.invoke('lyrics', title, artist, album, duration),
   setupYtdlp: () => ipcRenderer.invoke('setup:ytdlp'),
   ytAccount: {

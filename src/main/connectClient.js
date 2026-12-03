@@ -132,6 +132,10 @@ function cloudPrefetch(id, url) {
   }, false).catch(() => {})
 }
 
+async function cloudPlaylist(url) {
+  return api('POST', '/v1/playlist', { url: String(url || '').slice(0, 2000) })
+}
+
 function maskUrl(u) {
   return String(u || '').replace(/([?&](sig|lsig|expire|ei|ip|ipbits|mn|ms|mv|pl|sp|itag|source|requiressl|xpc|alr|c|id|rn|rbuf|keepalive|ratebypass|initcwndbps|lmt|mt|range)=)[^&]*/gi, '$1…')
 }
@@ -321,7 +325,7 @@ function setPort(p) { port = p }
 module.exports = {
   boot, setPort, login, register, logout, refresh,
   sendState, sendCommand, transfer, status, api,
-  cloudSearch, cloudSearchAlbums, cloudResolve, cancelCloudSearch, cloudPrefetch,
+  cloudSearch, cloudSearchAlbums, cloudResolve, cancelCloudSearch, cloudPrefetch, cloudPlaylist,
   ytAccountStatus, ytAccountLink, ytAccountUnlink,
   getDeviceId, disconnectWs
 }
