@@ -70,7 +70,9 @@ export function getVolume() {
   return vol
 }
 
-const RESOLVE_TIMEOUT_MS = 12000
+// 30s: the backend's cold-start PO token mint runs 15-24s, so a manual
+// play's single attempt must outlive it (the auto lane retries instead)
+const RESOLVE_TIMEOUT_MS = 30000
 const RESOLVE_RETRY_DELAY_MS = 4000
 const RESOLVE_MAX_RETRIES = 6
 
