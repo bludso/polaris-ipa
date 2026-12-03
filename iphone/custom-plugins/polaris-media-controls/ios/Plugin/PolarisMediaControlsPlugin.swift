@@ -135,15 +135,41 @@ public class PolarisMediaControlsPlugin: CAPPlugin {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    private func fetchArtwork(_ url: String) {
-        guard let u = URL(string: url) else { return }
-        URLSession.shared.dataTask(with: u) { [weak self] data, _, _ in
-            guard let data = data, let img = UIImage(data: data) else { return }
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.artwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-                self.rebuild()
+    private func fetchArtwork(_ rawUrl: String) {
+        let url = artworkUrl(rawUrl)
+        fetchImage(url) { [weak self] img in
+            guard let self = self else { return }
+            if let img = img {
+                self.applyArtwork(img)
+            } else if url.contains("maxresdefault") {
+                // maxresdefault.jpg doesn't exist for every video
+                let hq = url.replacingOccurrences(of: "maxresdefault", with: "hqdefault")
+                self.fetchImage(hq) { [weak self] fallback in
+                    if let fallback = fallback { self?.applyArtwork(fallback) }
+                }
             }
+        }
+    }
+
+    // UIImage can't decode WebP — the app serves vi_webp thumbs, so swap to
+    // the jpg host before fetching
+    private func artworkUrl(_ raw: String) -> String {
+        return raw
+            .replacingOccurrences(of: "vi_webp", with: "vi")
+            .replacingOccurrences(of: ".webp", with: ".jpg")
+    }
+
+    private func fetchImage(_ url: String, _ done: @escaping (UIImage?) -> Void) {
+        guard let u = URL(string: url) else { done(nil); return }
+        URLSession.shared.dataTask(with: u) { data, _, _ in
+            done(data.flatMap { UIImage(data: $0) })
         }.resume()
+    }
+
+    private func applyArtwork(_ img: UIImage) {
+        DispatchQueue.main.async {
+            self.artwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            self.rebuild()
+        }
     }
 }
