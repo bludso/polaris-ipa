@@ -115,6 +115,9 @@ function App({ account, onAccountChange }) {
   const cloudSettingsRef = useRef(false)
   const freshRetryRef = useRef(null)
   const playSeqRef = useRef(0)
+  // previously-played stack: prev-button walks back through it even though
+  // played tracks are trimmed from the visible queue (most recent last)
+  const prevStackRef = useRef([])
   const toastTimer = useRef(null)
   // long-pause recovery: while paused the idle stream connection dies
   // server-side and <audio> fires an error — never auto-retry that (it would
@@ -439,6 +442,10 @@ function App({ account, onAccountChange }) {
     // starts — they live on in history (recordPlay), never in the queue
     if (prev && prev.id !== track.id) {
       setQueue((q) => (q.some((t) => t.id === prev.id) ? q.filter((t) => t.id !== prev.id) : q))
+      // the track being left stays reachable via the prev button even though
+      // it just left the queue — except on a back-jump, where it's the stack
+      // that handed it over (re-pushing would bounce between two tracks)
+      if (!opts.fromHistory) prevStackRef.current = [...prevStackRef.current, prev].slice(-50)
     }
     const playSeq = ++playSeqRef.current
     setCurrent(track)
@@ -504,7 +511,9 @@ function App({ account, onAccountChange }) {
     const cur = currentRef.current
     if (!q.length) { setPlaying(false); return }
     let idx = q.findIndex((t) => t.id === cur?.id)
-    if (idx < 0) idx = 0
+    // current not in the queue (back-jumped track): resume with the queue's
+    // first item instead of skipping it
+    if (idx < 0) idx = -1
     let next
     if (shuffleRef.current) {
       next = q[Math.floor(Math.random() * q.length)]
@@ -532,12 +541,14 @@ function App({ account, onAccountChange }) {
   playNextRef.current = playNext
 
   const playPrev = useCallback(() => {
-    const q = queueRef.current
-    const cur = currentRef.current
     if (audio.currentTime > 4) { audio.currentTime = 0; return }
-    let idx = q.findIndex((t) => t.id === cur?.id)
-    if (idx > 0) playTrack(q[idx - 1])
-    else if (idx === 0) { audio.currentTime = 0 }
+    const hist = prevStackRef.current
+    if (hist.length) {
+      prevStackRef.current = hist.slice(0, -1)
+      playTrack(hist[hist.length - 1], { fromHistory: true })
+    } else {
+      audio.currentTime = 0
+    }
   }, [playTrack])
 
   const togglePlay = useCallback(() => {
