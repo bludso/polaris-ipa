@@ -726,6 +726,17 @@ function App({ account, onAccountChange }) {
     return p
   }, [])
 
+  // import a playlist URL from the backend as a SAVED playlist (not just queue)
+  const importPlaylist = useCallback(async (url) => {
+    const res = await window.polaris.playlist(String(url || '').trim())
+    const tracks = res?.tracks || []
+    if (!tracks.length) throw new Error('nothing came back for that playlist')
+    const name = String(res.title || '').trim().slice(0, 80) || 'Imported playlist'
+    const p = { id: 'pl' + Math.random().toString(36).slice(2, 8), name, tracks, created: Date.now(), imported: true }
+    setPlaylists((pl) => [p, ...pl])
+    return p
+  }, [])
+
   const addToPlaylist = useCallback((pid, track) => {
     setPlaylists((pl) => pl.map((p) => p.id === pid ? { ...p, tracks: [...p.tracks.filter((t) => t.id !== track.id), track] } : p))
   }, [])
@@ -1094,7 +1105,7 @@ function App({ account, onAccountChange }) {
     notify,
     playTrack, playQueueAt, playNext, playPrev, togglePlay, seek, changeVolume,
     toggleLike, addToQueue, addToQueueNext, playFromSearch, preheat, prewarm, removeFromQueue, moveInQueue, clearQueue,
-    createPlaylist, addToPlaylist, removeFromPlaylist, deletePlaylist,
+    createPlaylist, importPlaylist, addToPlaylist, removeFromPlaylist, deletePlaylist,
     setShuffle, setRepeat,
     hostRoom, joinRoom, joinByUrl, leaveRoom,
     broadcast,

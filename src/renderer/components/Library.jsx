@@ -5,7 +5,7 @@ import * as I from './icons'
 const FILTERS = ['All', 'Playlists', 'Albums', 'Artists']
 
 export default function Library() {
-  const { liked, playlists, playFromSearch, preheat, prewarm, createPlaylist, deletePlaylist, notify, settings, toggleLike, openArtist, openTrackMenu } = useApp()
+  const { liked, playlists, playFromSearch, preheat, prewarm, createPlaylist, importPlaylist, deletePlaylist, notify, settings, toggleLike, openArtist, openTrackMenu } = useApp()
   const [filter, setFilter] = useState('All')
   const [query, setQuery] = useState('')
   const [viewMode, setViewMode] = useState('grid')
@@ -13,6 +13,10 @@ export default function Library() {
   const [openLiked, setOpenLiked] = useState(false)
   const [closing, setClosing] = useState(false)
   const [newName, setNewName] = useState('')
+  const [importOpen, setImportOpen] = useState(false)
+  const [importUrl, setImportUrl] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
+  const [importError, setImportError] = useState('')
 
   const closeModal = (done) => {
     if (closing) return
@@ -46,6 +50,23 @@ export default function Library() {
     notify(`playlist "${name}" created`)
   }
 
+  const doImport = async () => {
+    const url = importUrl.trim()
+    if (!url || importBusy) return
+    setImportBusy(true)
+    setImportError('')
+    try {
+      const p = await importPlaylist(url)
+      notify(`imported "${p.name}" — ${p.tracks.length} tracks saved to library`)
+      setImportOpen(false)
+      setImportUrl('')
+    } catch (e) {
+      setImportError(String(e?.message || e).slice(0, 200))
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
   const playlistTracks = openPl ? playlists.find((p) => p.id === openPl)?.tracks || [] : []
 
   // pre-warm the top of an opened playlist so the first taps resolve fast
@@ -73,8 +94,31 @@ export default function Library() {
             <input placeholder="Playlist name" value={newName} onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') handleCreate() }} />
             <button className="create-btn" onClick={handleCreate}>+ Create playlist</button>
+            <button className={`create-btn import-btn ${importOpen ? 'on' : ''}`} title="Import a YouTube or SoundCloud playlist as a saved playlist"
+              onClick={() => { setImportOpen(!importOpen); setImportError('') }}>
+              <I.Link size={14} /> Import
+            </button>
           </div>
         </div>
+        {importOpen && (
+          <div className="queue-import lib-import">
+            <input
+              className="queue-import-input"
+              type="url"
+              inputMode="url"
+              placeholder="YouTube or SoundCloud playlist URL"
+              value={importUrl}
+              autoFocus
+              onChange={(e) => setImportUrl(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') doImport() }}
+              disabled={importBusy}
+            />
+            <button className="queue-chip queue-import-go" onClick={doImport} disabled={importBusy || !importUrl.trim()}>
+              {importBusy ? 'Importing…' : 'Save playlist'}
+            </button>
+            {importError && <div className="queue-import-error">{importError}</div>}
+          </div>
+        )}
       </div>
 
       {viewMode === 'grid' ? (

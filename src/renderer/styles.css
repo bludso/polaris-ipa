@@ -615,6 +615,9 @@ body.mini-body { background: transparent; overflow: hidden; }
 .search-inline input:focus { border: none; }
 .create-wrap { margin-left: auto; display: flex; gap: 6px; align-items: center; }
 .create-wrap input { width: 130px; font-size: 12px; padding: 6px 9px; }
+.import-btn { gap: 5px; }
+.import-btn.on { border-color: color-mix(in srgb, var(--glow) 45%, transparent); color: var(--glow); }
+.lib-import { padding: 0 24px 14px; }
 .create-btn {
   background: var(--fg); color: var(--bg); font-weight: 700; font-size: 12px;
   padding: 8px 14px; border-radius: 20px; display: inline-flex; gap: 7px; align-items: center;
@@ -1850,6 +1853,11 @@ body[data-theme="eink"] {
   background: var(--fg); color: var(--bg); font-weight: 700; font-size: 13px; white-space: nowrap;
 }
 .m-create-btn:disabled { opacity: .4; }
+.m-import-toggle { width: 42px; height: 42px; flex-shrink: 0; border-radius: 11px; background: var(--bg2); border: 1px solid var(--alpha-05); }
+.m-import-toggle.on { color: var(--glow); border-color: color-mix(in srgb, var(--glow) 45%, transparent); }
+.m-import-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.m-import-row .m-create-input { flex: 1 1 auto; }
+.m-import-error { width: 100%; padding: 0 2px; }
 .m-pl { border-radius: 14px; overflow: hidden; background: var(--bg2); border: 1px solid var(--alpha-05); }
 .m-pl-row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px; min-height: 64px; text-align: left; }
 .m-pl-art { width: 48px; height: 48px; border-radius: 9px; overflow: hidden; flex-shrink: 0; background: var(--bg3); display: grid; place-items: center; color: var(--fg2); }

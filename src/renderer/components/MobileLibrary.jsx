@@ -11,7 +11,7 @@ const TABS = [
 // mobile library — big tappable rows, inline playlist detail, cloud status
 export default function MobileLibrary() {
   const {
-    liked, playlists, playFromSearch, toggleLike, createPlaylist, deletePlaylist,
+    liked, playlists, playFromSearch, toggleLike, createPlaylist, importPlaylist, deletePlaylist,
     removeFromPlaylist, prewarm, notify, openArtist, openTrackMenu, setView,
     syncAccount, syncConnected, syncDevices, connectLogout, transferDevice
   } = useApp()
@@ -19,6 +19,10 @@ export default function MobileLibrary() {
   const [openPl, setOpenPl] = useState(null)
   const [newName, setNewName] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importUrl, setImportUrl] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
+  const [importError, setImportError] = useState('')
 
   const playlist = openPl ? playlists.find((p) => p.id === openPl) : null
 
@@ -33,6 +37,23 @@ export default function MobileLibrary() {
     createPlaylist(name)
     setNewName('')
     notify(`playlist "${name}" created`)
+  }
+
+  const doImport = async () => {
+    const url = importUrl.trim()
+    if (!url || importBusy) return
+    setImportBusy(true)
+    setImportError('')
+    try {
+      const p = await importPlaylist(url)
+      notify(`saved "${p.name}" — ${p.tracks.length} tracks`)
+      setImportOpen(false)
+      setImportUrl('')
+    } catch (e) {
+      setImportError(String(e?.message || e).slice(0, 200))
+    } finally {
+      setImportBusy(false)
+    }
   }
 
   const playPlaylist = (p, e) => {
@@ -65,7 +86,29 @@ export default function MobileLibrary() {
               onKeyDown={(e) => { if (e.key === 'Enter') handleCreate() }}
             />
             <button className="m-create-btn" disabled={!newName.trim()} onClick={handleCreate}><I.Plus size={16} />Create</button>
+            <button className={`icon-btn m-import-toggle ${importOpen ? 'on' : ''}`} aria-label="Import playlist from URL"
+              onClick={() => { setImportOpen(!importOpen); setImportError('') }}><I.Link size={16} /></button>
           </div>
+
+          {importOpen && (
+            <div className="m-import-row">
+              <input
+                className="m-create-input"
+                type="url"
+                inputMode="url"
+                placeholder="YouTube or SoundCloud playlist URL"
+                value={importUrl}
+                autoFocus
+                onChange={(e) => setImportUrl(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') doImport() }}
+                disabled={importBusy}
+              />
+              <button className="m-create-btn" onClick={doImport} disabled={importBusy || !importUrl.trim()}>
+                {importBusy ? 'Saving…' : 'Save'}
+              </button>
+              {importError && <div className="queue-import-error m-import-error">{importError}</div>}
+            </div>
+          )}
 
           {playlists.length === 0 && <div className="dim pad">no playlists yet — create one above</div>}
 
