@@ -6,7 +6,8 @@
     "scheme": "track",
     "contentInset": "always",
     "limitsNavigationsToAppBoundDomains": true,
-    "preferredContentMode": "mobile"
+    "preferredContentMode": "mobile",
+    "keyboardResize": "none"
   },
   "server": {
     "androidScheme": "https",

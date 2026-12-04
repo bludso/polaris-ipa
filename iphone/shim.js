@@ -108,6 +108,16 @@ function mcStop() {
   return mcSafe(MediaControls.stop())
 }
 
+// keyboardResize is 'none' in capacitor.config (resizing the webview around
+// the keyboard is what left iOS taps offset after dismiss) — so keep the
+// focused field scrolled above the keyboard instead
+document.addEventListener('focusin', (e) => {
+  const t = e.target
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
+    setTimeout(() => { try { t.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch {} }, 250)
+  }
+})
+
 // ---------- storage ----------
 const LS_LIB = 'polaris-ios-library'
 const LS_RECENT = 'polaris-ios-recent'

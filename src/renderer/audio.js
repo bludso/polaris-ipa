@@ -308,6 +308,67 @@ export function standbyHolds(trackId) {
   return standbyId === trackId
 }
 
+// ---------- media session (iOS lock screen / Android notification / SMTC) ----------
+// without this, iOS shows only a bare track name in the lock screen — the
+// metadata below is what puts the title, artist and cover art up there
+const artworkCache = new Map()
+let lastMetaTrack = null
+let lastMetaPlaying = false
+
+export function setMediaMetadata(track, playing) {
+  const ms = typeof navigator !== 'undefined' ? navigator.mediaSession : null
+  if (!ms) return
+  lastMetaTrack = track || null
+  lastMetaPlaying = !!playing
+  if (!track) {
+    try { ms.metadata = null } catch {}
+    try { ms.playbackState = 'none' } catch {}
+    return
+  }
+  const apply = (artwork) => {
+    if (lastMetaTrack !== track) return
+    try {
+      ms.metadata = new MediaMetadata({
+        title: String(track.title || ''),
+        artist: String(track.artist || ''),
+        album: String(track.album || ''),
+        artwork
+      })
+    } catch {}
+    try { ms.playbackState = lastMetaPlaying ? 'playing' : 'paused' } catch {}
+  }
+  const thumb = String(track.thumb || '')
+  const base = thumb ? [{ src: thumb, sizes: '512x512', type: 'image/jpeg' }] : []
+  // iOS paints lock-screen artwork from a fetched blob; the remote URL alone
+  // is the fallback that still works for Android notifications
+  if (thumb && !artworkCache.has(thumb)) {
+    artworkCache.set(thumb, null) // in-flight marker
+    fetch(thumb)
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('http ' + r.status))))
+      .then((b) => {
+        const list = [{ src: URL.createObjectURL(b), sizes: '512x512', type: b.type || 'image/jpeg' }]
+        artworkCache.set(thumb, list)
+        apply(list)
+      })
+      .catch(() => { artworkCache.set(thumb, base) })
+  }
+  apply(artworkCache.get(thumb) || base)
+}
+
+let sessionHandlers = {}
+export function setMediaSessionHandlers(h) {
+  const ms = typeof navigator !== 'undefined' ? navigator.mediaSession : null
+  if (!ms) return
+  sessionHandlers = h || {}
+  const wire = (action, key) => {
+    try { ms.setActionHandler(action, sessionHandlers[key] || null) } catch {}
+  }
+  wire('play', 'play')
+  wire('pause', 'pause')
+  wire('previoustrack', 'prev')
+  wire('nexttrack', 'next')
+}
+
 // long-pause recovery: the idle stream connection dies server-side while
 // paused (googlevideo/proxy closes it), leaving the element in error state.
 // Reload at the saved position — cached URL first, fresh resolve when the

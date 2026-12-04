@@ -1,6 +1,6 @@
 {
   "name": "polaris",
-  "version": "0.12.17",
+  "version": "0.12.18",
   "description": "Track — dark theme music player with multi-source search and LAN listening rooms",
   "author": "bludso",
   "main": "src/main/index.js",

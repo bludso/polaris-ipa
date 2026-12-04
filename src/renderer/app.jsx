@@ -19,7 +19,7 @@ import MobileShell from './components/MobileShell'
 import BackgroundGradient from './components/BackgroundGradient'
 import AuthScreen from './components/AuthScreen'
 import * as I from './components/icons'
-import { audio, subscribe, getTick, resolveCached, hasCachedUrl, standbyLoad, standbyHolds, takeover, setVolume as setAudioVolume, addListener, removeListener, markStreamFailed, snapshotAudioState, resumeAfterError } from './audio'
+import { audio, subscribe, getTick, resolveCached, hasCachedUrl, standbyLoad, standbyHolds, takeover, setVolume as setAudioVolume, addListener, removeListener, markStreamFailed, snapshotAudioState, resumeAfterError, setMediaMetadata, setMediaSessionHandlers } from './audio'
 
 const AppCtx = createContext(null)
 export const useApp = () => useContext(AppCtx)
@@ -241,6 +241,12 @@ function App({ account, onAccountChange }) {
   useEffect(() => {
     document.body.dataset.theme = settings?.appearance?.themeId || ''
   }, [settings?.appearance?.themeId])
+
+  // ---- lock-screen / notification metadata (iOS + Android + SMTC) ----
+  useEffect(() => {
+    const cur = currentRef.current
+    setMediaMetadata(cur ? { title: cur.title, artist: cur.artist, album: cur.album, thumb: cur.thumb } : null, playing)
+  }, [current?.id, current?.title, current?.artist, current?.album, current?.thumb, playing])
 
   // ---- audio events ----
   useEffect(() => {
@@ -591,6 +597,16 @@ function App({ account, onAccountChange }) {
     audio.currentTime = t
     broadcast({ kind: 'seek', position: t })
   }, [])
+
+  // lock-screen media buttons (iOS control center / Android notification)
+  useEffect(() => {
+    setMediaSessionHandlers({
+      play: () => togglePlay(),
+      pause: () => togglePlay(),
+      next: () => playNext(false),
+      prev: playPrev
+    })
+  }, [togglePlay, playNext, playPrev])
 
   // ---- media notification (mobile) ----
   // native notification buttons dispatch 'polaris:mediacontrol' — apply them
