@@ -1,6 +1,6 @@
 {
   "name": "polaris-mobile",
-  "version": "0.12.16",
+  "version": "0.12.17",
   "description": "Track — the full app adapted for Android and iOS via Capacitor",
   "private": true,
   "scripts": {

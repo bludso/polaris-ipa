@@ -432,15 +432,14 @@ function cancelSearch() {
 
 async function artistPage(artist, limit = 24) {
   const n = Math.min(Math.max(Number(limit) || 24, 8), 40)
-  let albums = []
-  let singles = []
-  try { albums = await searchAlbums(`${artist} full album`, 12) } catch {}
-  try { singles = await search(artist, 'youtube', 20) } catch {}
-  return {
-    artist,
-    albums: albums.slice(0, 12),
-    singles: singles.slice(0, n)
-  }
+  // both pools in PARALLEL with a hard cap — sequential cold searches each
+  // ran up to 15-25s (PO token mint) and the page looked like it never loads
+  const cap = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('artist fetch timed out')), ms))])
+  const [albums, singles] = await Promise.all([
+    cap(searchAlbums(`${artist} full album`, 12).catch(() => []), 30000).catch(() => []),
+    cap(search(artist, 'youtube', 20).catch(() => []), 30000).catch(() => [])
+  ])
+  return { artist, albums: (albums || []).slice(0, 12), singles: (singles || []).slice(0, n) }
 }
 
 // ---------- structured album pages (deezer tracklist + cloud matching) ----------

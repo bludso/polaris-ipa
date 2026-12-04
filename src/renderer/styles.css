@@ -368,6 +368,7 @@ body.sidebar-hidden .sidebar { width: 0; padding: 14px 0; border-right: none; ov
 .pb-artist { color: var(--fg2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; display: flex; align-items: center; gap: 6px; }
 .artist-link {
   color: inherit; font: inherit; padding: 0; margin: 0;
+  background: none; border: none; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   max-width: 100%;
 }
