@@ -37,6 +37,22 @@ function streamDispatcher() {
   return proxyAgent
 }
 
+// burst guard: space yt-dlp resolves per account so rapid taps never
+// re-arm YouTube's datacenter bot check. Slots are reserved per key;
+// the wait caps so a wedge can never hold a lane hostage.
+const RESOLVE_MIN_INTERVAL = Number(process.env.POLARIS_RESOLVE_MIN_INTERVAL_MS) || 1500
+const RESOLVE_MAX_WAIT = Number(process.env.POLARIS_RESOLVE_MAX_WAIT_MS) || 8000
+const resolveSlots = new Map()
+function spaceResolve(userId) {
+  const key = userId || 'guest'
+  const now = Date.now()
+  const slot = resolveSlots.get(key) || 0
+  const wait = Math.min(Math.max(0, slot + RESOLVE_MIN_INTERVAL - now), RESOLVE_MAX_WAIT)
+  resolveSlots.set(key, now + wait)
+  if (resolveSlots.size > 500) resolveSlots.clear()
+  return new Promise((r) => setTimeout(r, wait))
+}
+
 function attachMedia(app) {
   app.post('/v1/search', optionalAuth, async (req, res) => {
     const q = String(req.body?.query || '').trim().slice(0, 200)
@@ -61,6 +77,7 @@ function attachMedia(app) {
     const url = String(req.body?.url || '').slice(0, 2000)
     if (!id && !url) return res.status(400).json({ error: 'nothing to resolve' })
     try {
+      await spaceResolve(req.user?.sub)
       const value = await ytdlp.resolve(id, url, !!req.body?.fresh, { priority: req.body?.priority === 'low' ? 'low' : 'high' })
       console.log(`[polaris] resolve id=${id.slice(0, 40)} videoId=${value.track?.id || '?'} ext=${value.ext || '?'} expiresAt=${value.expiresAt || '?'}`)
       // hand the client a URL to THIS server, never the raw googlevideo one —
@@ -112,6 +129,9 @@ function attachMedia(app) {
       }
     }
     if (upstream.status !== 200 && upstream.status !== 206) {
+      // a 403 on a still-unexpired URL means it was revoked early — drop the
+      // entry so the next play re-resolves instead of replaying the dead URL
+      if (upstream.status === 403) ytdlp.invalidateResolve(decodeURIComponent(id))
       const text = await upstream.text().catch(() => '')
       console.error(`[polaris] stream id=${id.slice(0, 40)} upstream ${upstream.status} ct=${upstream.headers.get('content-type') || '?'} body=${text.slice(0, 120).replace(/\s+/g, ' ')}`)
       const hint = upstream.status === 403 && !STREAM_PROXY ? ' — googlevideo delivery blocked for this IP, set POLARIS_STREAM_PROXY' : ''
@@ -154,7 +174,7 @@ function attachMedia(app) {
     try {
       res.json(await ytdlp.playlist(url))
     } catch (e) {
-      console.error(`[polaris] playlist import failed url=${url.slice(0, 120)}: ${String(e?.message || e).slice(0, 300)}`)
+      console.error('[polaris] playlist import failed url=' + url.slice(0, 120) + ': ' + String(e?.message || e).slice(0, 300))
       res.status(502).json({ error: e.message })
     }
   })

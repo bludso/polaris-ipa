@@ -55,19 +55,21 @@ async function ensureBinary() {
   }
 }
 
-// strict fast-fail cap: a stalled or challenged resolve must die in 15-20s,
+// strict fast-fail cap: a stalled or challenged search must die in ~30s,
 // never hang for minutes. SIGTERM lands at the cap, SIGKILL 1.5s later.
-const RUN_TIMEOUT = 18000
+const RUN_TIMEOUT = Number(process.env.POLARIS_RUN_TIMEOUT_MS) || 30000
 // resolve() pays a PO-token mint cost (~18s) on the first lookup of a video
-// when a pot provider is installed, so the resolve lane gets a longer cap.
-const RESOLVE_TIMEOUT = Number(process.env.POLARIS_RESOLVE_TIMEOUT_MS) || 60000
+// when a pot provider is installed, so the resolve lane gets a longer cap,
+// but a wedged resolve must never hold the lane for 60s+.
+const RESOLVE_TIMEOUT = Number(process.env.POLARIS_RESOLVE_TIMEOUT_MS) || 45000
 
-// concurrency gate: never more than 3 yt-dlp processes at once — parallel
-// searches/resolves/prefetches on the VM were the 502 spike source.
+// concurrency gate: never more than 2 yt-dlp processes at once — parallel
+// searches/resolves/prefetches on the VM were the 502 spike source and two
+// concurrent runs already saturate a 952 MiB box.
 // Two lanes: user plays/search types run 'high' (jump the queue, and when the
 // pool is full they abort the oldest running background job to take its slot);
 // prefetch/warm-up jobs run 'low' (max 1 concurrent, always yield).
-const MAX_RUNS = 3
+const MAX_RUNS = 2
 const LOW_MAX = 1
 let activeRuns = 0
 let activeLow = 0
@@ -150,7 +152,15 @@ function runOnce(args, timeoutMs, signal) {
     let killed = false
     let exitCode = null
     let forceKill = null
-    const child = spawn(bin, args, { windowsHide: true })
+    // detached on Linux so the child gets its own process group — kills below
+    // hit -pid and take down any grandchildren instead of orphaning them
+    const child = spawn(bin, args, { windowsHide: true, detached: process.platform !== 'win32' })
+    const killChild = (sig = 'SIGTERM') => {
+      try {
+        if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, sig)
+        else child.kill(sig)
+      } catch {}
+    }
     const finish = (error, value) => {
       if (done) return
       done = true
@@ -174,20 +184,20 @@ function runOnce(args, timeoutMs, signal) {
       else resolve(value)
     }
     const onAbort = () => {
-      try { child.kill() } catch {}
+      killChild()
       // clean teardown: SIGTERM now, SIGKILL if it ignores the tap
       forceKill = setTimeout(() => {
-        if (!done) { try { child.kill('SIGKILL') } catch {} }
+        if (!done) killChild('SIGKILL')
       }, 1500)
       finish(Object.assign(new Error('search cancelled'), { name: 'AbortError' }))
     }
     const timer = setTimeout(() => {
       killed = true
       console.error(`[yt-dlp] timeout after ${timeoutMs}ms: ${target}`)
-      try { child.kill() } catch {}
+      killChild()
       // clean teardown: SIGTERM first, SIGKILL if it ignores the tap
       forceKill = setTimeout(() => {
-        if (!done) { try { child.kill('SIGKILL') } catch {} }
+        if (!done) killChild('SIGKILL')
       }, 1500)
       finish(new Error(`yt-dlp timeout after ${timeoutMs / 1000}s`))
     }, timeoutMs)
@@ -229,37 +239,38 @@ const RESOLVE_FALLBACK_CLIENTS = process.env.POLARIS_YTDLP_FALLBACK_CLIENTS || '
 // bgutil POT server (youtubepot-bgutilhttp plugin). Empty string disables the
 // arg entirely; on hosts without the plugin yt-dlp ignores unknown namespaces.
 const POT_BASEURL = process.env.POLARIS_POT_BASEURL || 'http://127.0.0.1:4416'
+const STREAM_PROXY = (process.env.POLARIS_STREAM_PROXY || '').trim()
+// linked YouTube account (ytAccount.js) writes DATA_DIR/yt-cookies.txt; the
+// env var overrides for alternate cookie stores
+const YTDLP_COOKIES = (process.env.POLARIS_YTDLP_COOKIES || path.join(DATA_DIR, 'yt-cookies.txt')).trim()
+// yt-dlp writes the cookie jar back after every run and drops cookies it can't
+// carry, so a logged-in file decays into a third-party-only stub (that is how
+// the old root cookies.txt lost its session). Each run reads a fresh copy;
+// the linked master is never written to.
+const YTDLP_COOKIES_RUN = YTDLP_COOKIES ? `${YTDLP_COOKIES}.run` : ''
+function freshCookieCopy() {
+  if (!YTDLP_COOKIES_RUN || !fs.existsSync(YTDLP_COOKIES)) return
+  try { fs.copyFileSync(YTDLP_COOKIES, YTDLP_COOKIES_RUN) } catch {}
+}
 
-// linked YouTube account cookies (Netscape cookies.txt, set via /v1/ytaccount)
-// ride every run when present — account rate limits and member-only access
-const COOKIES_PATH = process.env.POLARIS_YT_COOKIES_PATH || path.join(DATA_DIR, 'yt-cookies.txt')
-const cookiesArgs = () => (fs.existsSync(COOKIES_PATH) ? ['--cookies', COOKIES_PATH] : [])
-
-function resolveArgs(target, clients, format) {
+function resolveArgs(target, clients) {
+  freshCookieCopy()
   return [
     '--no-warnings', '--no-playlist', '--no-check-certificate',
     '--extractor-args', `youtube:player_client=${clients}`,
     ...(POT_BASEURL ? ['--extractor-args', `youtubepot-bgutilhttp:base_url=${POT_BASEURL}`] : []),
-    ...cookiesArgs(),
+    ...(STREAM_PROXY ? ['--proxy', STREAM_PROXY] : []),
+    ...(YTDLP_COOKIES_RUN && fs.existsSync(YTDLP_COOKIES_RUN) ? ['--cookies', YTDLP_COOKIES_RUN] : []),
     '--socket-timeout', '10', '--retries', '2',
     '-4', // force IPv4 — datacenter IPv6 egress gets flagged more often
     '-j', '--no-playlist',
-    '-f', format,
+    '-f', 'bestaudio[protocol^=http][ext=m4a]/bestaudio[protocol^=http]/best[protocol^=http]/bestaudio/best',
     target
   ]
 }
 
-// Electron (desktop) and the Android WebView have no native HLS support — an
-// m3u8 URL on those clients dies as MEDIA_ERR_SRC_NOT_SUPPORTED. Prefer direct
-// m4a/webm audio and progressive mp4; only fall back to the loose selector
-// (which may yield HLS) when a video has no non-HLS format at all. The result
-// is tagged with its protocol so clients can refuse it with a clear error
-// instead of a decode failure.
-const STRICT_AUDIO = 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[protocol!=m3u8_native][protocol!=m3u8]/best[protocol!=m3u8_native][protocol!=m3u8]'
-const LOOSE_AUDIO = 'bestaudio/best'
-const FORMAT_UNAVAILABLE_RE = /requested format is not available/i
-
 const CHALLENGE_RE = /page needs to be reloaded|sign in to confirm|not a bot|HTTP Error 403|status code 403/i
+const BOT_WALL_RE = /sign in to confirm|not a bot|page needs to be reloaded/i
 
 function fmtDuration(seconds) {
   if (!seconds || !isFinite(seconds)) return ''
@@ -353,7 +364,7 @@ async function search(query, source = 'all', limit = 12, requestId, opts = {}) {
   const results = []
   const targets = []
 
-  const ytFetch = songsOnly ? Math.min(n * 3, 45) : n
+  const ytFetch = songsOnly ? Math.min(n * 2, 16) : n
   const scFetch = songsOnly ? Math.min(n * 2, 24) : Math.min(n, 8)
   // merge order ytm → yt → sc: the music catalog first, then general search
   if (songsOnly && (source === 'all' || source === 'youtube')) {
@@ -375,7 +386,8 @@ async function search(query, source = 'all', limit = 12, requestId, opts = {}) {
       try {
         // flat-playlist returns lightweight per-item metadata for ytsearchN in
         // one pass — no per-video extraction; quiet keeps the JSON line clean
-        const out = await run([...COMMON_ARGS, ...cookiesArgs(), '-j', '--flat-playlist', '--skip-download', '--quiet', t.q], RUN_TIMEOUT, controller.signal, { priority })
+        freshCookieCopy()
+        const out = await run([...COMMON_ARGS, ...(YTDLP_COOKIES_RUN && fs.existsSync(YTDLP_COOKIES_RUN) ? ['--cookies', YTDLP_COOKIES_RUN] : []), '-j', '--flat-playlist', '--skip-download', '--quiet', t.q], RUN_TIMEOUT, controller.signal, { priority })
         const rows = parseLines(out).map((e) => normalize(e, t.src))
         return { source: t.src, rows: songsOnly ? rows.filter(isSong) : rows }
       } catch (error) {
@@ -572,6 +584,66 @@ async function musicSearch(query, limit = 45) {
 const resolveCache = new Map()
 const resolveInflight = new Map()
 const RESOLVE_TTL = 90 * 60 * 1000
+// googlevideo URLs carry expire= ~6h out; an entry lives as long as its URL
+// does, so a bot wall never costs a track that already resolved
+const RESOLVE_MAX_TTL = Number(process.env.POLARIS_RESOLVE_MAX_TTL_MS) || 6 * 60 * 60 * 1000
+// the cache is banked to disk so a restart never sends an already-played track
+// back into the wall. Entries are bound to the egress that resolved them
+// (googlevideo URLs are IP-locked), so a proxy change discards the bank.
+const RESOLVE_BANK = path.join(DATA_DIR, 'resolve-bank.json')
+const BANK_TAG = STREAM_PROXY || 'direct'
+
+function urlExpiryMs(url, now) {
+  const m = /[?&]expire=(\d{3,})/.exec(String(url || ''))
+  if (!m) return now + RESOLVE_TTL
+  const at = Number(m[1]) * 1000
+  return at > now && isFinite(at) ? Math.min(at, now + RESOLVE_MAX_TTL) : now + RESOLVE_TTL
+}
+
+let bankTimer = null
+function bankResolveCache() {
+  if (bankTimer) return
+  bankTimer = setTimeout(() => {
+    bankTimer = null
+    const rows = []
+    const now = Date.now()
+    for (const [key, entry] of resolveCache) {
+      if (entry?.value?.url && entry.expiresAt > now) rows.push({ key, entry })
+    }
+    fs.writeFile(RESOLVE_BANK, JSON.stringify({ tag: BANK_TAG, rows }), () => {})
+  }, 500)
+}
+
+function loadResolveBank() {
+  try {
+    const data = JSON.parse(fs.readFileSync(RESOLVE_BANK, 'utf8'))
+    if (data?.tag !== BANK_TAG) return
+    const now = Date.now()
+    for (const { key, entry } of data.rows || []) {
+      if (key && entry?.value?.url && entry.expiresAt > now) cacheValue(resolveCache, key, entry, 200)
+    }
+    console.log(`[yt-dlp] resolve bank loaded: ${resolveCache.size} entries`)
+  } catch {}
+}
+loadResolveBank()
+
+// wall circuit breaker: after a burst of bot walls, low-priority prefetch
+// resolves fast-fail instead of feeding the wall; user taps still run so a
+// banked entry can serve
+const WALL_HITS = Number(process.env.POLARIS_WALL_HITS) || 3
+const WALL_WINDOW = Number(process.env.POLARIS_WALL_WINDOW_MS) || 10 * 60 * 1000
+const wallHits = []
+function wallHot() {
+  const now = Date.now()
+  while (wallHits.length && now - wallHits[0] > WALL_WINDOW) wallHits.shift()
+  return wallHits.length >= WALL_HITS
+}
+
+function invalidateResolve(idOrUrl) {
+  const vid = videoIdOf(idOrUrl)
+  const key = vid || String(idOrUrl || '')
+  if (resolveCache.delete(key)) bankResolveCache()
+}
 
 function videoIdOf(target) {
   if (!target) return ''
@@ -596,7 +668,8 @@ async function resolve(id, url, fresh = false, opts = {}) {
     cacheValue(resolveCache, key, cached, 200)
     return cached.value
   }
-  resolveCache.delete(key)
+
+  if (priority === 'low' && wallHot()) throw new Error('bot wall hot — prefetch skipped')
 
   const existing = resolveInflight.get(key)
   if (existing) {
@@ -614,36 +687,30 @@ async function resolve(id, url, fresh = false, opts = {}) {
   const entry = { priority, ctrl, settled: false, task: null }
   entry.task = (async () => {
     // try the primary client chain, then the no-PO-token fallback chain —
-    // one retry, never a loop; aborts still propagate immediately. Within a
-    // chain, the strict non-HLS selector runs first and the loose selector
-    // only retries when the video has no non-HLS format at all.
+    // one retry, never a loop; aborts still propagate immediately
     let out = null
-    let usedLoose = false
     let lastErr = null
     const attempts = [RESOLVE_CLIENTS, RESOLVE_FALLBACK_CLIENTS]
     for (let i = 0; i < attempts.length; i++) {
       try {
-        try {
-          out = await run(resolveArgs(target, attempts[i], STRICT_AUDIO), RESOLVE_TIMEOUT, ctrl.signal, { priority })
-        } catch (error) {
-          if (error.name === 'AbortError' || ctrl.signal.aborted) throw error
-          if (!FORMAT_UNAVAILABLE_RE.test(String(error?.message || ''))) throw error
-          // no direct-audio format exists for this video — retry loose and
-          // tag the result so clients can refuse HLS instead of failing decode
-          console.error(`[yt-dlp] no non-HLS format for ${key} — retrying loose selector`)
-          usedLoose = true
-          out = await run(resolveArgs(target, attempts[i], LOOSE_AUDIO), RESOLVE_TIMEOUT, ctrl.signal, { priority })
-        }
+        out = await run(resolveArgs(target, attempts[i]), RESOLVE_TIMEOUT, ctrl.signal, { priority })
         break
       } catch (error) {
         lastErr = error
         if (error.name === 'AbortError' || ctrl.signal.aborted) throw error
+        if (BOT_WALL_RE.test(String(error.message))) { wallHits.push(Date.now()); break } // bot wall: a fallback retry just re-arms it
         if (i < attempts.length - 1) {
           console.error(`[yt-dlp] resolve clients "${attempts[i]}" failed for ${key} — retrying with "${attempts[i + 1]}"`)
         }
       }
     }
-    if (!out) throw lastErr
+    if (!out) {
+      if (cached && cached.expiresAt > Date.now() && BOT_WALL_RE.test(String(lastErr?.message))) {
+        console.error(`[yt-dlp] bot wall on ${key} — serving cached resolve`)
+        return cached.value
+      }
+      throw lastErr
+    }
     const e = JSON.parse(out.trim().split('\n').pop())
     const meta = normalize(e, target.includes('soundcloud') ? 'soundcloud' : 'youtube')
     // resolve is for songs — refuse long-form video and non-song uploads so a
@@ -657,20 +724,15 @@ async function resolve(id, url, fresh = false, opts = {}) {
     const chosen = e.requested_formats?.[0] || e
     const direct = chosen.url || e.url || (e.formats?.find((f) => f.url)?.url)
     if (!direct) throw new Error('no audio url resolved')
-    const protocol = chosen.protocol || e.protocol || ''
-    if (/^m3u8/.test(protocol)) {
-      console.error(`[yt-dlp] resolve ${key} returned HLS (${protocol}) — clients without native HLS will refuse it`)
-    }
     const value = {
       track: meta,
       url: direct,
       // format extension for the stream proxy's Content-Type fallback
       ext: chosen.ext || e.ext || (chosen.url?.includes('mime=audio/mp4') ? 'm4a' : ''),
-      protocol,
-      hls: /^m3u8/.test(protocol) || /\.m3u8($|\?)/i.test(direct),
-      expiresAt: Date.now() + RESOLVE_TTL
+      expiresAt: urlExpiryMs(direct, Date.now())
     }
     cacheValue(resolveCache, key, { value, expiresAt: value.expiresAt }, 200)
+    bankResolveCache()
     return value
   })()
   resolveInflight.set(key, entry)
@@ -695,10 +757,10 @@ async function streamSource(idOrUrl, fresh = false) {
   return value
 }
 
-// ---- playlist import ----
-// Flat-lists a YouTube or SoundCloud playlist URL in one pass. No isSong()
-// filter here: the caller pasted THEIR playlist and expects it back whole —
-// flat entries carry no duration anyway. Host gating happens in mediaApi.
+// playlist import — flat-list a YouTube/SoundCloud playlist URL into
+// queue-shaped tracks. No filter here: the caller pasted THEIR playlist and
+// expects it back whole — flat entries carry no duration anyway. Host gating
+// happens in mediaApi.
 const PLAYLIST_CACHE_LIMIT = 20
 const PLAYLIST_TTL = 30 * 60 * 1000
 const playlistCache = new Map()
@@ -720,7 +782,7 @@ async function playlist(url) {
     '--no-warnings', '--no-check-certificate',
     '--extractor-args', 'youtube:player_client=web_safari,tv,default;-1',
     '--socket-timeout', '10', '--retries', '2',
-    ...cookiesArgs(),
+    ...(YTDLP_COOKIES_RUN && fs.existsSync(YTDLP_COOKIES_RUN) ? ['--cookies', YTDLP_COOKIES_RUN] : []),
     '--flat-playlist', '--skip-download', '--quiet', '-J', key
   ], 90000, undefined, { priority: 'high' })
   const meta = JSON.parse(out.trim() || '{}')
@@ -739,4 +801,4 @@ async function playlist(url) {
   return value
 }
 
-module.exports = { search, cancelSearch, resolve, related, playlist, ensureBinary, getBinary, fmtDuration, streamSource }
+module.exports = { search, cancelSearch, resolve, related, playlist, ensureBinary, getBinary, fmtDuration, streamSource, invalidateResolve }
